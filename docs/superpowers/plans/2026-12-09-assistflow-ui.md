@@ -38,7 +38,7 @@
 - Consumes: existing React components, CSS classes, design tokens, and event handlers.
 - Produces: the same UI flows with refined styles and consistent decorative icons.
 
-- [ ] Update the shared light/dark tokens and existing component styles to match the approved support-desk direction, preserving the current layout and responsive breakpoints.
-- [ ] Replace decorative emoji and inconsistent glyphs in visible controls with a small inline SVG icon set; preserve accessible names and button handlers.
-- [ ] Check `npm run build` from `webapp/`; expected result is a successful Vite production build.
-- [ ] Review the changed CSS and JSX against each Review Focus condition; make no behavioral changes.
+- [x] Update the shared light/dark tokens and existing component styles to match the approved support-desk direction, preserving the current layout and responsive breakpoints.
+- [x] Replace decorative emoji and inconsistent glyphs in visible controls with a small inline SVG icon set; preserve accessible names and button handlers.
+- [x] Check `npm run build` from `webapp/`; expected result is a successful Vite production build.
+- [x] Review the changed CSS and JSX against each Review Focus condition; make no behavioral changes.
