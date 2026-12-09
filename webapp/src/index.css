@@ -22,7 +22,7 @@
   --bg-chip:            #fff;
 
   --border-base:        #dbe1da;
-  --border-input:       #aab6ad;
+  --border-input:       #7e8d83;
   --border-fb:          #dbe1da;
   --border-err:         #ffc107;
 
@@ -1170,23 +1170,39 @@ html.dark .status-pill.offline { background: #450a0a; color: #fca5a5; }
     position: relative;
     align-items: flex-start;
     flex-direction: column;
-    padding-inline: 12px;
+    height: auto;
+    min-height: 56px;
+    gap: 8px;
+    padding: 8px 12px;
   }
 
-  .topbar-right { justify-content: flex-start; }
+  .topbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
   .account-menu { position: static; }
   .account-dropdown { right: 12px; max-width: calc(100vw - 24px); }
 
-  .workspace-shell { flex-direction: column; }
+  .app-shell { overflow-y: auto; }
+
+  .workspace-shell {
+    min-height: 128px;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .chat-main { min-height: 96px; }
 
   .history-panel {
     width: 100%;
-    max-height: min(184px, 30%);
+    max-height: clamp(128px, 30%, 184px);
     border-right: 0;
     border-bottom: 1px solid var(--border-base);
   }
 
   .history-header { padding: 8px 12px; }
+  .history-list { min-height: 0; }
 
   .history-closed { display: none; }
 }
