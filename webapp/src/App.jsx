@@ -18,13 +18,46 @@ const PROMPT_HISTORY_LIMIT = 50;
 const INACTIVITY_TIMEOUT_MS = 60 * 1000;
 const MINIMUM_AGE = 18;
 
+const ICON_PATHS = {
+  key: 'M13 9a4 4 0 1 0-2 3.5L5 18H2v-3l7-7',
+  phone: 'M4 4h4l2 4-2 2a12 12 0 0 0 6 6l2-2 4 2v4h-2A14 14 0 0 1 4 6z',
+  ticket: 'M8 5H4v16h16V5h-4M8 3h8v4H8zM8 11h8m-8 4h6',
+  identity: 'M3 5h18v14H3zM7 14h4m3-5h4m-4 4h4M9 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3a16 16 0 0 1 0 18 16 16 0 0 1 0-18z',
+  bolt: 'm13 2-9 12h7l-1 8 10-12h-7z',
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  eyeOff: 'm3 3 18 18M10 5a10 10 0 0 1 2 0c6 0 10 7 10 7a17 17 0 0 1-3 4M6 6a18 18 0 0 0-4 6s4 7 10 7a10 10 0 0 0 5-1',
+  check: 'm5 12 4 4L19 6',
+  close: 'm6 6 12 12M18 6 6 18',
+  retry: 'M3 10a9 9 0 1 1 2 8M3 4v6h6',
+  up: 'M7 10l4-7a2 2 0 0 1 2 2v4h5a2 2 0 0 1 2 2l-1 7a2 2 0 0 1-2 2H7zm-4 0h4v10H3z',
+  down: 'M7 14l4 7a2 2 0 0 0 2-2v-4h5a2 2 0 0 0 2-2l-1-7a2 2 0 0 0-2-2H7zm-4 0h4V4H3z',
+  chevron: 'm6 9 6 6 6-6',
+  plus: 'M12 5v14M5 12h14',
+  history: 'M3 12a9 9 0 1 1 2.6 6.4M3 6v6h6m3-5v5l3 2',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19',
+  moon: 'M20 15a8.5 8.5 0 0 1-11-11 8.5 8.5 0 1 0 11 11z',
+  send: 'M12 19V5m-6 6 6-6 6 6',
+  more: 'M5 12h1m5 0h1m5 0h1',
+};
+
+function Icon({ name, className }) {
+  return (
+    <svg className={className} width="16" height="16" viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  );
+}
+
 const SUGGESTIONS = [
-  { icon: '🔑', label: 'CRM password reset',   query: 'How do I reset my CRM password?' },
-  { icon: '📞', label: 'Call quality issues',   query: 'Call quality issues on my headset' },
-  { icon: '📋', label: 'Escalate a ticket',     query: 'How do I escalate a ticket?' },
-  { icon: '🆔', label: 'Identity verification', query: 'Customer identity verification steps' },
-  { icon: '🌐', label: 'VPN not connecting',    query: 'VPN disconnected, how do I reconnect?' },
-  { icon: '⚡', label: 'System running slow',   query: 'My system is running slow' },
+  { icon: 'key', label: 'CRM password reset',   query: 'How do I reset my CRM password?' },
+  { icon: 'phone', label: 'Call quality issues',   query: 'Call quality issues on my headset' },
+  { icon: 'ticket', label: 'Escalate a ticket',     query: 'How do I escalate a ticket?' },
+  { icon: 'identity', label: 'Identity verification', query: 'Customer identity verification steps' },
+  { icon: 'globe', label: 'VPN not connecting',    query: 'VPN disconnected, how do I reconnect?' },
+  { icon: 'bolt', label: 'System running slow',   query: 'My system is running slow' },
 ];
 
 function getConversationTurns(messages) {
@@ -147,7 +180,7 @@ function PasswordField({ id, label, value, onChange, autoComplete, placeholder, 
           aria-label={visible ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
           title={visible ? 'Hide password' : 'Show password'}
         >
-          {visible ? '◉' : '◌'}
+          <Icon name={visible ? 'eyeOff' : 'eye'} />
         </button>
       </div>
     </>
@@ -172,7 +205,7 @@ function PasswordRequirements({ password }) {
       <ul>
         {items.map(([key, label]) => (
           <li key={key} className={checks[key] ? 'requirement-met' : 'requirement-missing'}>
-            <span aria-hidden="true">{checks[key] ? '✓' : '✕'}</span> {label}
+            <Icon name={checks[key] ? 'check' : 'close'} /> {label}
           </li>
         ))}
       </ul>
@@ -259,7 +292,7 @@ function MessageRow({ message, selected, onFeedback, onRetry, onTopicSelect }) {
           <div className="msg-footer">
             <SourceBadge source={message.source} />
             {isError && onRetry && (
-              <button className="retry-btn" onClick={() => onRetry(message.userText)}>↺ Retry</button>
+              <button className="retry-btn" onClick={() => onRetry(message.userText)}><Icon name="retry" /> Retry</button>
             )}
             {!isError && (
               <div className="feedback-row">
@@ -268,13 +301,13 @@ function MessageRow({ message, selected, onFeedback, onRetry, onTopicSelect }) {
                   onClick={() => onFeedback(message.id, 'up')}
                   disabled={message.feedback !== null}
                   aria-label="Helpful"
-                >👍</button>
+                ><Icon name="up" /></button>
                 <button
                   className={`feedback-btn ${message.feedback === 'down' ? 'active-down' : ''}`}
                   onClick={() => onFeedback(message.id, 'down')}
                   disabled={message.feedback !== null}
                   aria-label="Not helpful"
-                >👎</button>
+                ><Icon name="down" /></button>
               </div>
             )}
           </div>
@@ -773,7 +806,7 @@ function AccountMenu({ profile, email, onLogout, onResetPassword }) {
       >
         <span className="account-avatar">{initials}</span>
         <span className="account-button-name">{displayName}</span>
-        <span className="account-chevron" aria-hidden="true">⌄</span>
+        <Icon name="chevron" className="account-chevron" />
       </button>
       {isOpen && (
         <div className="account-dropdown" role="menu">
@@ -826,13 +859,13 @@ function HistoryPanel({ items, isOpen, selectedId, onSelect, onNewChat }) {
           onClick={onNewChat}
           title="Start a new chat"
         >
-          +
+          <Icon name="plus" />
         </button>
       </div>
 
       {items.length === 0 ? (
         <div className="history-empty">
-          <span className="history-empty-icon">◷</span>
+          <Icon name="history" className="history-empty-icon" />
           <p>Your saved prompts will appear here.</p>
         </div>
       ) : (
@@ -1524,13 +1557,13 @@ export default function App() {
               <span className={`status-pill ${status === 'Offline' ? 'offline' : 'online'}`}>{status}</span>
             </div>
           </div>
-          <button className="sidebar-close-btn" onClick={() => setSidebarOpen(false)} aria-label="Close">✕</button>
+          <button className="sidebar-close-btn" onClick={() => setSidebarOpen(false)} aria-label="Close"><Icon name="close" /></button>
         </div>
 
         <div className="sidebar-messages">
           {sideMessages.length === 0 && (
             <div className="sidebar-empty">
-              <p>👋 Hi! Ask me anything about workplace procedures.</p>
+              <p>Hi! Ask me anything about workplace procedures.</p>
             </div>
           )}
           {sideMessages.map(msg => (
@@ -1559,7 +1592,7 @@ export default function App() {
             aria-label="Sidebar message"
           />
           <button type="submit" disabled={sideLoading || !sideInput.trim()} aria-label="Send">
-            {sideLoading ? '…' : '↑'}
+            <Icon name={sideLoading ? 'more' : 'send'} />
           </button>
         </form>
       </aside>
@@ -1577,11 +1610,11 @@ export default function App() {
             title={historyOpen ? 'Hide prompt history' : 'Show prompt history'}
             aria-expanded={historyOpen}
           >
-            ☰ History
+            <Icon name="history" /> History
           </button>
           {chatMode && (
             <button className="topbar-btn new-chat-btn" onClick={newChat} title="New chat">
-              ✏️ New chat
+              <Icon name="plus" /> New chat
             </button>
           )}
           <span className={`status-pill ${status === 'Offline' ? 'offline' : 'online'}`}>
@@ -1591,7 +1624,7 @@ export default function App() {
             Access Type: {profile?.role || profile?.access_type || 'User'}
           </span>
           <button className="topbar-icon-btn" onClick={() => setDarkMode(d => !d)} aria-label="Toggle dark mode">
-            {darkMode ? '☀️' : '🌙'}
+            <Icon name={darkMode ? 'sun' : 'moon'} />
           </button>
           <AccountMenu
             profile={profile}
@@ -1645,7 +1678,7 @@ export default function App() {
                   />
                   <button type="submit" className="composer-send"
                     disabled={isLoading || !input.trim()} aria-label="Send">
-                    ↑
+                    <Icon name="send" />
                   </button>
                 </div>
                 <p className="composer-hint">
@@ -1658,7 +1691,7 @@ export default function App() {
                 {SUGGESTIONS.map(s => (
                   <button key={s.query} className="suggestion-chip"
                     onClick={() => sendMessage(s.query)}>
-                    <span className="chip-icon">{s.icon}</span>
+                    <Icon name={s.icon} className="chip-icon" />
                     <span className="chip-label">{s.label}</span>
                   </button>
                 ))}
@@ -1701,7 +1734,7 @@ export default function App() {
               />
               <button type="submit" className="composer-send"
                 disabled={isLoading || !input.trim()} aria-label="Send">
-                {isLoading ? '…' : '↑'}
+                <Icon name={isLoading ? 'more' : 'send'} />
               </button>
             </div>
             <p className="composer-hint">
