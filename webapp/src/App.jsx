@@ -160,10 +160,15 @@ async function sendSignupOtp(email) {
       service_id: EMAILJS_SERVICE_ID,
       template_id: EMAILJS_TEMPLATE_ID,
       user_id: EMAILJS_PUBLIC_KEY,
-      template_params: { to_email: email, passcode: code, otp: code },
+      template_params: { to_email: email, email, passcode: code, otp: code, otp_code: code, code },
     }),
   });
-  if (!response.ok) throw new Error('Could not send the verification code. Please try again.');
+  if (!response.ok) {
+    const detail = (await response.text()).trim().slice(0, 240);
+    throw new Error(detail
+      ? `EmailJS error (${response.status}): ${detail}`
+      : `EmailJS error (${response.status}). Check the service and template configuration.`);
+  }
   return code;
 }
 
