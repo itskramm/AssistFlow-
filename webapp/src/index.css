@@ -1244,6 +1244,10 @@ html.dark .status-pill.offline { background: #450a0a; color: #fca5a5; }
 }
 
 
+@media (max-width: 912px) {
+  .composer-footer { padding-right: 104px; }
+}
+
 .bubble-hidden {
   opacity: 0;
   pointer-events: none;
