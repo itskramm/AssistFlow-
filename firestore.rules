@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function ownsUser(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function verifiedOwner(uid) {
+      return ownsUser(uid)
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function validAccessType(value) {
+      return value in ['Super Admin', 'Admin', 'User'];
+    }
+
+    function validPhilippineMobile(value) {
+      return value.matches('^(09[0-9]{9}|\\+639[0-9]{9})$');
+    }
+
+    function validFullName(value) {
+      return value.matches("^\\p{L}+([ '’-]\\p{L}+)*$");
+    }
+
+    function adultBirthday(value) {
+      let today = request.time + duration.value(8, 'h');
+      return value.year() < today.year() - 18
+        || (value.year() == today.year() - 18
+          && (value.month() < today.month()
+            || (value.month() == today.month() && value.day() <= today.day())));
+    }
+
+    match /users/{uid} {
+      allow create: if ownsUser(uid)
+        && request.resource.data.keys().hasAll([
+          'email', 'username', 'full_name', 'phone_number', 'birthday',
+          'address', 'access_type', 'role', 'avatar_url', 'created_at', 'updated_at'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'email', 'username', 'full_name', 'phone_number', 'birthday',
+          'address', 'access_type', 'role', 'avatar_url', 'created_at', 'updated_at'
+        ])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.username == request.auth.token.email
+        && request.resource.data.full_name is string
+        && validFullName(request.resource.data.full_name)
+        && request.resource.data.phone_number is string
+        && validPhilippineMobile(request.resource.data.phone_number)
+        && request.resource.data.birthday is timestamp
+        && adultBirthday(request.resource.data.birthday)
+        && request.resource.data.address is string
+        && request.resource.data.address.size() > 0
+        && validAccessType(request.resource.data.access_type)
+        && request.resource.data.role == 'User'
+        && (request.resource.data.avatar_url == null || request.resource.data.avatar_url is string)
+        && request.resource.data.created_at == request.time
+        && request.resource.data.updated_at == request.time;
+
+      allow get: if ownsUser(uid) && request.auth.token.email_verified == true;
+      allow list, delete: if false;
+      allow update: if verifiedOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['full_name', 'phone_number', 'birthday', 'address', 'avatar_url', 'updated_at'])
+        && request.resource.data.full_name is string
+        && validFullName(request.resource.data.full_name)
+        && validPhilippineMobile(request.resource.data.phone_number)
+        && request.resource.data.birthday is timestamp
+        && adultBirthday(request.resource.data.birthday)
+        && request.resource.data.address is string
+        && request.resource.data.address.size() > 0
+        && request.resource.data.updated_at == request.time;
+
+      match /conversations/{conversationId} {
+        allow read: if verifiedOwner(uid);
+        allow delete: if false;
+        allow create: if verifiedOwner(uid)
+          && request.resource.data.keys().hasAll(['title', 'channel', 'created_at', 'updated_at'])
+          && request.resource.data.keys().hasOnly(['title', 'channel', 'created_at', 'updated_at'])
+          && request.resource.data.title is string
+          && request.resource.data.channel in ['main', 'sidebar']
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time;
+        allow update: if verifiedOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updated_at'])
+          && request.resource.data.title is string
+          && request.resource.data.updated_at == request.time;
+      }
+
+      match /history/{historyId} {
+        allow read, delete: if verifiedOwner(uid);
+        allow create: if verifiedOwner(uid)
+          && request.resource.data.keys().hasAll([
+            'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'created_at'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'rating', 'created_at'
+          ])
+          && (request.resource.data.conversation_id == null
+            || (request.resource.data.conversation_id is string
+              && exists(/databases/$(database)/documents/users/$(uid)/conversations/$(request.resource.data.conversation_id)))
+          )
+          && request.resource.data.prompt is string
+          && request.resource.data.response is string
+          && request.resource.data.source is string
+          && (request.resource.data.latency_ms == null || request.resource.data.latency_ms is number)
+          && request.resource.data.channel in ['main', 'sidebar']
+          && (!('rating' in request.resource.data)
+            || request.resource.data.rating == null
+            || request.resource.data.rating in [1, 2])
+          && request.resource.data.created_at == request.time;
+        allow update: if verifiedOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating'])
+          && request.resource.data.rating in [1, 2];
+      }
+    }
+  }
+}

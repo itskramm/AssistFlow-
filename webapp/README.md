@@ -10,8 +10,8 @@ Standalone web version of the AssistFlow Chrome extension. This provides the sam
 - **Real-time AI assistance** via the FastAPI backend
 - **Auto-recovery** from offline mode
 - **Dark mode** support
-- **Supabase email/password login and sign-up** with email magic-link verification
-- **Supabase profiles** with an account dropdown in the main page
+- **Firebase email/password login and sign-up** with email verification and sign-in links
+- **Firestore profiles** with an account dropdown in the main page
 - **Per-user conversation history** — complete saved chats, responses, source labels, and ratings are restored after sign-in
 - **Left-side conversation history** — browse saved chats and reopen every exchange in a conversation
 - **Responsive design** — works on desktop and tablets
@@ -40,63 +40,45 @@ source .venv/bin/activate
 python run.py
 ```
 
-### 4. Configure Supabase authentication
+### 4. Configure Firebase
 
-Create a Supabase project and enable **Email** under Authentication → Providers.
-The signup form stores the user's full name, phone number, birthday, and address
-in the protected `profiles` table. Passwords are stored only by Supabase Auth;
-they must never be added to `profiles`.
-Then copy `webapp/.env.example` to `.env.local` and set:
+Create a Firebase project, register a web app, enable **Email/Password** and
+**Email link (passwordless sign-in)** under Authentication → Sign-in method,
+and create a Cloud Firestore database. Add
+your production and local web app domains to the authorized domains list. Copy
+`webapp/.env.example` to `.env.local` and set:
 
 ```bash
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your-key
+VITE_FIREBASE_API_KEY=your-firebase-web-api-key
+VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=your-project-id
+VITE_FIREBASE_APP_ID=your-firebase-app-id
 ```
 
-The app displays the login/sign-up page until a valid Supabase session exists.
-New users receive an email confirmation magic link after signup. The website
-does not ask users to copy or enter a one-time code; clicking the link returns
-to the application and completes the Supabase confirmation session. The login
-page also offers a passwordless magic-link option, while password login remains
-available.
-You can also use the Supabase dashboard's Authentication → Users page to
-create accounts directly.
+Deploy `firestore.rules` and `firestore.indexes.json` from the repository root
+with the Firebase CLI. The app stores each profile at `users/{uid}` and nests
+that user's `conversations` and `history` collections below it. See
+[`docs/FIREBASE_SCHEMA.md`](../docs/FIREBASE_SCHEMA.md) for the full field
+mapping and migration notes.
+
+Firebase Auth sends account verification, password reset, and sign-in links.
+The signup form stores the user's full name, phone number, birthday, address,
+and requested access type in the user's Firestore profile. Passwords stay in
+Firebase Auth. Profiles start with the `User` role; browser users cannot assign
+themselves a privileged role.
 
 The registration form validates full name characters, Philippine mobile
 formats (`09XXXXXXXXX` or `+639XXXXXXXXX`), a dynamically calculated minimum
 age of 18, an email-shaped username, access-type selection, and an 8–16
 character password containing uppercase, lowercase, a number, and a special
-character. Resend requests are throttled for 60 seconds. The effective profile
-role defaults to `User`; selecting `Admin` or `Super Admin` is stored as the
-requested access type, but privileged roles must be assigned by a trusted
-administrator and cannot be self-escalated from the browser.
+character. The effective profile role defaults to `User`; selecting `Admin` or
+`Super Admin` is stored as the requested access type, but privileged roles must
+be assigned by a trusted administrator.
 
-The Supabase CLI configuration and migrations are stored under `supabase/`.
-This project currently uses Supabase's default email provider, which only
-sends to authorized project/team email addresses and has strict rate limits.
-After linking the project, apply database and Auth configuration with:
-
-```bash
-supabase db push --linked
-supabase config push --project-ref YOUR_PROJECT_REF
-```
-
-The migration protects security-managed profile fields and validates the
-registration metadata again in the database trigger. Configure custom SMTP in
-Supabase before relying on signup or reset email delivery to public users.
-
-Run `supabase/schema.sql` in the Supabase SQL Editor to create or update the
-protected `profiles` table, the per-user `prompt_conversations` and
-`prompt_history` tables, and the trigger
-that creates a profile row for each new user. Prompt history is linked to the
-authenticated user's ID and grouped into conversations protected by Row Level
-Security. Composite ownership constraints ensure a history row cannot be
-attached to another user's conversation, and the app clears stale messages and
-invalidates in-flight history loads when the signed-in user changes. Users
-cannot read or modify another user's chats. The profile
-dropdown shows the user's name, email, and role.
-Only the Supabase URL and publishable/anonymous public key belong in Vite
-variables; never expose a Supabase service-role or secret key in the browser.
+EmailJS is intended for custom application emails. Authentication emails are
+sent by Firebase Auth, and the current app does not yet send other email types.
+The Firebase web app values are public client configuration; never expose a
+service-account credential in Vite variables or the browser.
 
 ## Build for Production
 
@@ -123,7 +105,7 @@ webapp/
 │   ├── main.jsx            # Entry point with layout wrapper
 │   ├── index.css           # Styles (same as extension + web-specific)
 │   ├── offlineFaq.js       # Local FAQ for offline mode
-│   └── supabaseClient.js   # Supabase browser client and configuration check
+│   └── firebaseClient.js   # Firebase browser client and configuration check
 ├── index.html
 ├── vite.config.js
 ├── tailwind.config.js
@@ -160,8 +142,10 @@ For Vercel, add these environment variables in Project Settings → Environment
 Variables, then redeploy:
 
 ```text
-VITE_SUPABASE_URL
-VITE_SUPABASE_ANON_KEY
+VITE_FIREBASE_API_KEY
+VITE_FIREBASE_AUTH_DOMAIN
+VITE_FIREBASE_PROJECT_ID
+VITE_FIREBASE_APP_ID
 ```
 
 ## Development

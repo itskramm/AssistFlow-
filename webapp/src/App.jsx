@@ -8,10 +8,45 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  getIdToken,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  updatePassword,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { searchFaq, getTopicList } from './offlineFaq.js';
-import { isSupabaseConfigured, setRememberMe, supabase } from './supabaseClient.js';
+import {
+  auth,
+  db,
+  getRememberMe,
+  isFirebaseConfigured,
+  setRememberMe,
+} from './firebaseClient.js';
 
 const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
+const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID;
+const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID;
+const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY;
 const FETCH_TIMEOUT_MS = 15000;
 const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;
@@ -112,6 +147,26 @@ function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i.test(value.trim());
 }
 
+async function sendSignupOtp(email) {
+  // shortcut: browser-side OTP is an extra signup check; Firebase email verification remains the security gate.
+  if (!EMAILJS_SERVICE_ID || !EMAILJS_TEMPLATE_ID || !EMAILJS_PUBLIC_KEY) {
+    throw new Error('Email verification is not configured. Contact support.');
+  }
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+  const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      service_id: EMAILJS_SERVICE_ID,
+      template_id: EMAILJS_TEMPLATE_ID,
+      user_id: EMAILJS_PUBLIC_KEY,
+      template_params: { to_email: email, passcode: code, otp: code },
+    }),
+  });
+  if (!response.ok) throw new Error('Could not send the verification code. Please try again.');
+  return code;
+}
+
 function isValidFullName(value) {
   return /^\p{L}+(?:[ '\u2019-]\p{L}+)*$/u.test(value.trim());
 }
@@ -149,6 +204,14 @@ function getPasswordChecks(value) {
 
 function isValidPassword(value) {
   return Object.values(getPasswordChecks(value)).every(Boolean);
+}
+
+function toIsoString(value) {
+  return value?.toDate ? value.toDate().toISOString() : value || null;
+}
+
+function birthdayString(value) {
+  return value?.toDate ? value.toDate().toISOString().slice(0, 10) : value || '';
 }
 
 function getPasswordStrength(value) {
@@ -353,7 +416,7 @@ function TypingRow() {
   );
 }
 
-function LoginScreen() {
+function LoginScreen({ authNotice = '' }) {
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
@@ -367,13 +430,20 @@ function LoginScreen() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpInput, setOtpInput] = useState('');
+  const otpChallenge = useRef(null);
   const isSignUp = mode === 'signup';
   const isForgotPassword = mode === 'forgot';
   const maximumBirthDate = getMaximumBirthDate();
 
+  useEffect(() => {
+    if (authNotice) setNotice(authNotice);
+  }, [authNotice]);
+
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (!supabase) return;
+    if (!auth || !db) return;
     const trimmedEmail = email.trim();
 
     if (!isValidEmail(trimmedEmail)) {
@@ -384,15 +454,14 @@ function LoginScreen() {
       setError('');
       setNotice('');
       setIsSubmitting(true);
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
-        redirectTo: window.location.origin,
-      });
-      if (resetError) {
-        setError(resetError.message);
-      } else {
+      try {
+        await sendPasswordResetEmail(auth, trimmedEmail, { url: window.location.origin });
         setNotice('If an account exists for this email, a password reset link has been sent.');
+      } catch (resetError) {
+        setError(resetError.message);
+      } finally {
+        setIsSubmitting(false);
       }
-      setIsSubmitting(false);
       return;
     }
 
@@ -438,54 +507,102 @@ function LoginScreen() {
       return;
     }
 
+    if (isSignUp) {
+      const normalizedEmail = trimmedEmail.toLowerCase();
+      if (otpChallenge.current?.email !== normalizedEmail) otpChallenge.current = null;
+      if (!otpChallenge.current) {
+        setError('');
+        setNotice('');
+        setIsSubmitting(true);
+        try {
+          const code = await sendSignupOtp(trimmedEmail);
+          otpChallenge.current = { email: normalizedEmail, code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 };
+          setOtpEmail(normalizedEmail);
+          setOtpInput('');
+          setNotice(`A verification code was sent to ${trimmedEmail}.`);
+        } catch (otpError) {
+          setError(otpError.message);
+        } finally {
+          setIsSubmitting(false);
+        }
+        return;
+      }
+      const challenge = otpChallenge.current;
+      if (Date.now() > challenge.expiresAt) {
+        otpChallenge.current = null;
+        setOtpEmail('');
+        setError('The code expired. Request a new verification code.');
+        return;
+      }
+      if (otpInput.trim() !== challenge.code) {
+        challenge.attempts += 1;
+        if (challenge.attempts >= 5) {
+          otpChallenge.current = null;
+          setOtpEmail('');
+          setError('Too many incorrect codes. Request a new verification code.');
+        } else {
+          setError('That verification code is incorrect. Try again.');
+        }
+        return;
+      }
+      otpChallenge.current = null;
+      setOtpEmail('');
+      setOtpInput('');
+    }
+
     setError('');
     setNotice('');
     setIsSubmitting(true);
     if (isSignUp) {
-      const { data, error: signUpError } = await supabase.auth.signUp({
-        email: trimmedEmail,
-        password,
-        options: {
-          emailRedirectTo: window.location.origin,
-          data: {
-            full_name: fullName.trim(),
-            phone: phone.trim(),
-            birthday,
-            address: address.trim(),
-            access_type: accessType,
-          },
-        },
-      });
-      if (signUpError) {
-        const message = signUpError.message?.toLowerCase() || '';
-        setError(
-          message.includes('already') || message.includes('registered')
+      let createdUser = null;
+      let profileSaved = false;
+      try {
+        const credential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        createdUser = credential.user;
+        await setDoc(doc(db, 'users', createdUser.uid), {
+          email: createdUser.email,
+          username: createdUser.email,
+          full_name: fullName.trim(),
+          phone_number: phone.trim(),
+          birthday: Timestamp.fromDate(new Date(`${birthday}T00:00:00.000Z`)),
+          address: address.trim(),
+          access_type: accessType,
+          role: 'User',
+          avatar_url: null,
+          created_at: serverTimestamp(),
+          updated_at: serverTimestamp(),
+        });
+        profileSaved = true;
+        await sendEmailVerification(createdUser, { url: window.location.origin });
+        setNotice('Account created. Check your email and click Firebase’s verification link, then sign in.');
+        setPassword('');
+        setConfirmPassword('');
+      } catch (signUpError) {
+        if (createdUser && !profileSaved) await deleteUser(createdUser).catch(() => {});
+        const code = signUpError.code || '';
+        setError(profileSaved
+          ? 'Your account was created, but we could not send the verification email. Try signing in to request another.'
+          : code === 'auth/email-already-in-use'
             ? 'Email already registered. Please use a different email address or reset your password.'
-            : signUpError.message
-        );
-      } else if (data.user?.identities?.length === 0) {
-        setError('Email already registered. Please use a different email address or reset your password.');
-      } else if (!data.session) {
-        setNotice('Account created. Check your email and click the confirmation link to finish signing in.');
-        setPassword('');
-        setConfirmPassword('');
-      } else {
-        setNotice('Account created successfully. You are signed in.');
-        setPassword('');
-        setConfirmPassword('');
+            : signUpError.message);
+      } finally {
+        if (createdUser && auth.currentUser) await signOut(auth).catch(() => {});
       }
     } else {
-      setRememberMe(rememberMe);
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
-      if (signInError) {
-        setError(
-          signInError.message?.toLowerCase().includes('email not confirmed')
-            ? 'Please verify your email before signing in.'
-            : 'Invalid email or password.'
-        );
+      try {
+        await setRememberMe(rememberMe);
+        const credential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        if (!credential.user.emailVerified) {
+          await sendEmailVerification(credential.user, { url: window.location.origin }).catch(() => {});
+          await signOut(auth);
+          setError('Please verify your email before signing in. A new verification link was sent if available.');
+        }
+      } catch (signInError) {
+        setError(signInError.code === 'auth/too-many-requests'
+          ? 'Too many sign-in attempts. Please wait and try again.'
+          : 'Invalid email or password.');
+      } finally {
+        setIsSubmitting(false);
       }
     }
     setIsSubmitting(false);
@@ -502,6 +619,9 @@ function LoginScreen() {
     setBirthday('');
     setAddress('');
     setAccessType('User');
+    otpChallenge.current = null;
+    setOtpEmail('');
+    setOtpInput('');
   };
 
   const switchTo = nextMode => {
@@ -510,30 +630,9 @@ function LoginScreen() {
     setNotice('');
     setPassword('');
     setConfirmPassword('');
-  };
-
-  const sendMagicLink = async () => {
-    const trimmedEmail = email.trim();
-    if (!isValidEmail(trimmedEmail)) {
-      setError('Enter a valid email address before requesting a magic link.');
-      return;
-    }
-    setError('');
-    setNotice('');
-    setIsSubmitting(true);
-    const { error: magicLinkError } = await supabase.auth.signInWithOtp({
-      email: trimmedEmail,
-      options: {
-        emailRedirectTo: window.location.origin,
-        shouldCreateUser: false,
-      },
-    });
-    if (magicLinkError) {
-      setError(magicLinkError.message);
-    } else {
-      setNotice('If an account exists for this email, a magic link has been sent.');
-    }
-    setIsSubmitting(false);
+    otpChallenge.current = null;
+    setOtpEmail('');
+    setOtpInput('');
   };
 
   return (
@@ -552,10 +651,11 @@ function LoginScreen() {
               : 'Sign in to access SmartOpsSupportHub.'}
         </p>
 
-        {!isSupabaseConfigured ? (
+        {!isFirebaseConfigured ? (
           <p className="login-error" role="alert">
-            Supabase is not configured. Add the VITE_SUPABASE_URL and
-            VITE_SUPABASE_ANON_KEY environment variables.
+            Firebase is not configured. Add the VITE_FIREBASE_API_KEY,
+            VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, and
+            VITE_FIREBASE_APP_ID environment variables.
           </p>
         ) : (
           <form className="login-form" onSubmit={handleSubmit}>
@@ -628,7 +728,15 @@ function LoginScreen() {
               id="login-email"
               type="email"
               value={email}
-              onChange={event => setEmail(event.target.value)}
+              onChange={event => {
+                const nextEmail = event.target.value;
+                setEmail(nextEmail);
+                if (otpChallenge.current && nextEmail.trim().toLowerCase() !== otpChallenge.current.email) {
+                  otpChallenge.current = null;
+                  setOtpEmail('');
+                  setOtpInput('');
+                }
+              }}
               autoComplete="email"
               placeholder="you@company.com"
               autoFocus={!isSignUp}
@@ -663,10 +771,48 @@ function LoginScreen() {
                 )}
               </>
             )}
+            {isSignUp && otpEmail === email.trim().toLowerCase() && (
+              <>
+                <label htmlFor="signup-otp">Email verification code</label>
+                <input
+                  id="signup-otp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength="6"
+                  value={otpInput}
+                  onChange={event => setOtpInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="6-digit code"
+                />
+                <p className="login-field-hint">The code expires in 10 minutes. Firebase will also email a verification link after account creation.</p>
+                <button
+                  className="login-email-action"
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={async () => {
+                    setError('');
+                    setIsSubmitting(true);
+                    try {
+                      const code = await sendSignupOtp(email.trim());
+                      otpChallenge.current = { email: email.trim().toLowerCase(), code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 };
+                      setOtpInput('');
+                      setNotice(`A new verification code was sent to ${email.trim()}.`);
+                    } catch (otpError) {
+                      setError(otpError.message);
+                    } finally {
+                      setIsSubmitting(false);
+                    }
+                  }}
+                >
+                  Resend verification code
+                </button>
+              </>
+            )}
             {error && <p className="login-error" role="alert">{error}</p>}
             {notice && <p className="login-notice" role="status">{notice}</p>}
             <button className="login-submit" type="submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Please wait…' : isSignUp ? 'Create account' : isForgotPassword ? 'Send reset link' : 'Sign in'}
+              {isSubmitting ? 'Please wait…' : isSignUp ? (otpEmail ? 'Verify code & create account' : 'Send verification code') : isForgotPassword ? 'Send reset link' : 'Sign in'}
             </button>
             {!isSignUp && !isForgotPassword && (
               <>
@@ -678,14 +824,6 @@ function LoginScreen() {
                   />
                   Remember me
                 </label>
-                <button
-                  className="login-magic-link"
-                  type="button"
-                  onClick={sendMagicLink}
-                  disabled={isSubmitting}
-                >
-                  Email me a magic link
-                </button>
               </>
             )}
             <p className="login-switch">
@@ -731,15 +869,19 @@ function PasswordResetScreen({ onComplete }) {
     }
     setError('');
     setIsSubmitting(true);
-    const { error: updateError } = await supabase.auth.updateUser({ password });
-    if (updateError) {
-      setError(updateError.message);
-    } else {
+    try {
+      if (!auth?.currentUser) throw new Error('Please sign in again before changing your password.');
+      await updatePassword(auth.currentUser, password);
       setNotice('Password reset successfully. Please sign in again.');
       setCompleted(true);
-      await supabase.auth.signOut();
+      await signOut(auth);
+    } catch (updateError) {
+      setError(updateError.code === 'auth/requires-recent-login'
+        ? 'For security, sign in again before changing your password.'
+        : updateError.message);
+    } finally {
+      setIsSubmitting(false);
     }
-    setIsSubmitting(false);
   };
 
   return (
@@ -755,7 +897,7 @@ function PasswordResetScreen({ onComplete }) {
           </>
         ) : (
           <form className="login-form" onSubmit={handleSubmit}>
-            <p className="login-subtitle">Choose a new password that has not been used before.</p>
+            <p className="login-subtitle">Choose a new password for your account.</p>
             <PasswordField
               id="reset-password"
               label="New password"
@@ -901,7 +1043,8 @@ function formatHistoryDate(value) {
 export default function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [passwordResetMode, setPasswordResetMode] = useState(false);
+  const [authNotice, setAuthNotice] = useState('');
   const [profile, setProfile] = useState(null);
   const [messages,   setMessages]   = useState([]);
   const [sideMessages, setSideMessages] = useState([]);
@@ -933,46 +1076,57 @@ export default function App() {
   const historyLoadVersion = useRef(0);
 
   useEffect(() => {
-    if (!supabase) {
+    if (!auth || !db) {
       setAuthLoading(false);
       return undefined;
     }
 
     let active = true;
-    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
+    let unsubscribe = () => {};
+    let initialAuthState = true;
+    const initializeAuth = async () => {
+      await setRememberMe(getRememberMe());
+
+      if (!active) return;
+      unsubscribe = onAuthStateChanged(auth, nextUser => {
+        if (nextUser && !nextUser.emailVerified) {
+          setSession(null);
+          setAuthLoading(false);
+          if (initialAuthState) void signOut(auth).catch(() => {});
+          initialAuthState = false;
+          return;
+        }
+        initialAuthState = false;
+        setSession(nextUser);
+        setAuthLoading(false);
+      });
+    };
+
+    initializeAuth().catch(() => {
       if (active) {
-        setSession(currentSession);
+        setAuthNotice('Unable to connect to Firebase Authentication. Check the Firebase configuration and try again.');
         setAuthLoading(false);
       }
     });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, nextSession) => {
-        if (event === 'PASSWORD_RECOVERY') setRecoveryMode(true);
-        setSession(nextSession);
-      }
-    );
     return () => {
       active = false;
-      subscription.unsubscribe();
+      unsubscribe();
     };
   }, []);
 
   useEffect(() => {
-    if (!supabase || !session?.user) {
+    if (!db || !session) {
       setProfile(null);
       return undefined;
     }
 
     let active = true;
-    supabase
-      .from('profiles')
-      .select('full_name, email, phone_number, birthday, address, role, access_type, avatar_url')
-      .eq('id', session.user.id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (active) setProfile(data);
-      });
+    getDoc(doc(db, 'users', session.uid)).then(snapshot => {
+      if (active) {
+        const data = snapshot.exists() ? snapshot.data() : null;
+        setProfile(data ? { ...data, birthday: birthdayString(data.birthday) } : null);
+      }
+    }).catch(error => console.error('Unable to load profile:', error));
 
     return () => { active = false; };
   }, [session]);
@@ -984,8 +1138,8 @@ export default function App() {
     const resetInactivityTimer = () => {
       window.clearTimeout(timeoutId);
       timeoutId = window.setTimeout(() => {
-        setRecoveryMode(false);
-        supabase?.auth.signOut();
+        setPasswordResetMode(false);
+        if (auth) void signOut(auth);
       }, INACTIVITY_TIMEOUT_MS);
     };
     const activityEvents = ['pointerdown', 'keydown', 'mousemove', 'touchstart', 'scroll'];
@@ -1025,38 +1179,44 @@ export default function App() {
   ), []);
 
   const loadConversation = useCallback(async (conversationId, shouldScroll = false) => {
-    const userId = session?.user?.id;
-    if (!supabase || !userId || !conversationId) return;
+    const userId = session?.uid;
+    if (!db || !userId || !conversationId) return;
     const loadVersion = ++historyLoadVersion.current;
 
-    const { data, error } = await supabase
-      .from('prompt_history')
-      .select('id, prompt, response, source, latency_ms, channel, rating, created_at')
-      .eq('user_id', userId)
-      .eq('conversation_id', conversationId)
-      .eq('channel', 'main')
-      .order('created_at', { ascending: true });
-
-    if (error) {
+    let rows;
+    try {
+      const historyQuery = query(
+        collection(db, 'users', userId, 'history'),
+        where('conversation_id', '==', conversationId),
+        where('channel', '==', 'main'),
+        orderBy('created_at', 'asc'),
+      );
+      const snapshot = await getDocs(historyQuery);
+      rows = snapshot.docs.map(item => ({
+        id: item.id,
+        ...item.data(),
+        created_at: toIsoString(item.data().created_at),
+      }));
+    } catch (error) {
       console.error('Unable to load conversation:', error);
       return;
     }
     if (
       loadVersion !== historyLoadVersion.current
-      || session?.user?.id !== userId
+      || session?.uid !== userId
     ) {
       return;
     }
 
-    setMessages(promptHistoryRowsToMessages(data || []));
+    setMessages(promptHistoryRowsToMessages(rows || []));
     setActiveConversationId(conversationId);
     setSelectedHistoryId(conversationId);
-    setChatMode((data || []).length > 0);
+    setChatMode((rows || []).length > 0);
 
     if (shouldScroll) {
       requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
     }
-  }, [promptHistoryRowsToMessages, session?.user?.id]);
+  }, [promptHistoryRowsToMessages, session?.uid]);
 
   // Clear the previous user's chat immediately on account changes and
   // invalidate any history request that is still in flight.
@@ -1069,12 +1229,12 @@ export default function App() {
     setConversations([]);
     setActiveConversationId(null);
     setSelectedHistoryId(null);
-  }, [session?.user?.id]);
+  }, [session?.uid]);
 
   // Restore this user's conversation list and most recent conversation.
   useEffect(() => {
-    const userId = session?.user?.id;
-    if (!supabase || !userId) {
+    const userId = session?.uid;
+    if (!db || !userId) {
       setMessages([]);
       setSideMessages([]);
       setChatMode(false);
@@ -1085,21 +1245,23 @@ export default function App() {
     }
 
     let active = true;
-    supabase
-      .from('prompt_conversations')
-      .select('id, title, channel, created_at, updated_at')
-      .eq('user_id', userId)
-      .eq('channel', 'main')
-      .order('updated_at', { ascending: false })
-      .limit(PROMPT_HISTORY_LIMIT)
-      .then(async ({ data, error }) => {
+    const conversationsQuery = query(
+      collection(db, 'users', userId, 'conversations'),
+      where('channel', '==', 'main'),
+      orderBy('updated_at', 'desc'),
+      limit(PROMPT_HISTORY_LIMIT),
+    );
+    getDocs(conversationsQuery).then(async snapshot => {
         if (!active) return;
-        if (error) {
-          console.error('Unable to load conversation history:', error);
-          return;
-        }
-
-        const conversationRows = data || [];
+        const conversationRows = snapshot.docs.map(item => {
+          const data = item.data();
+          return {
+            id: item.id,
+            ...data,
+            created_at: toIsoString(data.created_at),
+            updated_at: toIsoString(data.updated_at),
+          };
+        });
         setConversations(conversationRows);
         const latestConversation = conversationRows[0];
         if (latestConversation) {
@@ -1108,10 +1270,10 @@ export default function App() {
           setMessages([]);
           setChatMode(false);
         }
-      });
+      }).catch(error => console.error('Unable to load conversation history:', error));
 
     return () => { active = false; };
-  }, [loadConversation, session?.user?.id]);
+  }, [loadConversation, session?.uid]);
 
   const savePromptHistory = useCallback(async ({
     prompt,
@@ -1121,43 +1283,33 @@ export default function App() {
     channel = 'main',
     conversationId = null,
   }) => {
-    if (!supabase || !session?.user?.id) return null;
+    if (!db || !session?.uid) return null;
 
     try {
-      const { data, error } = await supabase
-        .from('prompt_history')
-        .insert({
-          user_id: session.user.id,
-          conversation_id: conversationId,
-          prompt,
-          response,
-          source,
-          latency_ms: latencyMs ?? null,
-          channel,
-        })
-        .select('id, created_at')
-        .single();
-
-      if (error) {
-        console.error('Unable to save prompt history:', error);
-        return null;
-      }
+      const historyRef = await addDoc(collection(db, 'users', session.uid, 'history'), {
+        conversation_id: conversationId,
+        prompt,
+        response,
+        source,
+        latency_ms: latencyMs ?? null,
+        channel,
+        created_at: serverTimestamp(),
+      });
+      const createdAt = new Date().toISOString();
 
       if (conversationId && channel === 'main') {
-        const updatedAt = data.created_at;
+        const updatedAt = createdAt;
         setConversations(prev => prev.map(conversation => (
           conversation.id === conversationId
             ? { ...conversation, updated_at: updatedAt }
             : conversation
         )));
-        await supabase
-          .from('prompt_conversations')
-          .update({ updated_at: updatedAt })
-          .eq('id', conversationId)
-          .eq('user_id', session.user.id);
+        await updateDoc(doc(db, 'users', session.uid, 'conversations', conversationId), {
+          updated_at: serverTimestamp(),
+        });
       }
 
-      return data;
+      return { id: historyRef.id, created_at: createdAt };
     } catch (error) {
       console.error('Unable to save prompt history:', error);
       return null;
@@ -1165,23 +1317,29 @@ export default function App() {
   }, [session]);
 
   const createConversation = useCallback(async (title) => {
-    if (!supabase || !session?.user?.id) return null;
+    if (!db || !session?.uid) return null;
 
-    const { data, error } = await supabase
-      .from('prompt_conversations')
-      .insert({
-        user_id: session.user.id,
+    const now = new Date().toISOString();
+    let conversationRef;
+    try {
+      conversationRef = await addDoc(collection(db, 'users', session.uid, 'conversations'), {
         title: title.slice(0, 80),
         channel: 'main',
-      })
-      .select('id, title, channel, created_at, updated_at')
-      .single();
-
-    if (error) {
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+    } catch (error) {
       console.error('Unable to create conversation:', error);
       return null;
     }
 
+    const data = {
+      id: conversationRef.id,
+      title: title.slice(0, 80),
+      channel: 'main',
+      created_at: now,
+      updated_at: now,
+    };
     setConversations(prev => [data, ...prev]);
     setActiveConversationId(data.id);
     setSelectedHistoryId(data.id);
@@ -1195,7 +1353,7 @@ export default function App() {
   const handleLogout = useCallback(async () => {
     historyLoadVersion.current += 1;
     chatRequestVersion.current += 1;
-    if (supabase) await supabase.auth.signOut();
+    if (auth) await signOut(auth);
     setMessages([]);
     setSideMessages([]);
     setChatMode(false);
@@ -1206,9 +1364,7 @@ export default function App() {
   }, []);
 
   const authHeaders = useCallback(() => (
-    session?.access_token
-      ? { Authorization: `Bearer ${session.access_token}` }
-      : {}
+    session ? getIdToken(session).then(token => ({ Authorization: `Bearer ${token}` })) : Promise.resolve({})
   ), [session]);
 
   useEffect(() => {
@@ -1306,7 +1462,7 @@ export default function App() {
       const tid  = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
       const res  = await fetch(`${BACKEND_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
         body: JSON.stringify({ message: trimmed, conversation }),
         signal: ctrl.signal,
       });
@@ -1417,7 +1573,7 @@ export default function App() {
       const tid  = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
       const res  = await fetch(`${BACKEND_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
         body: JSON.stringify({ message: trimmed, conversation }),
         signal: ctrl.signal,
       });
@@ -1479,17 +1635,14 @@ export default function App() {
     const user = messages.slice(0, idx).reverse().find(m => m.sender === 'user');
     if (!msg) return;
     try {
-      if (supabase && msg.historyId) {
-        const { error } = await supabase
-          .from('prompt_history')
-          .update({ rating: rating === 'up' ? 1 : 2 })
-          .eq('id', msg.historyId)
-          .eq('user_id', session.user.id);
-        if (error) console.error('Unable to save prompt feedback:', error);
+      if (db && msg.historyId && session?.uid) {
+        await updateDoc(doc(db, 'users', session.uid, 'history', msg.historyId), {
+          rating: rating === 'up' ? 1 : 2,
+        });
       }
       await fetch(`${BACKEND_URL}/api/feedback`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
         body: JSON.stringify({ message: user?.text || '', reply: msg.text, rating: rating === 'up' ? 1 : 2 }),
       });
     } catch { /**/ }
@@ -1516,18 +1669,18 @@ export default function App() {
     return <main className="login-page"><p className="login-loading">Loading…</p></main>;
   }
 
-  if (recoveryMode) {
+  if (passwordResetMode) {
     return (
       <PasswordResetScreen
         onComplete={() => {
-          setRecoveryMode(false);
+          setPasswordResetMode(false);
           setSession(null);
         }}
       />
     );
   }
 
-  if (!session) return <LoginScreen />;
+  if (!session) return <LoginScreen authNotice={authNotice} />;
 
   return (
     <div className="app-shell">
@@ -1628,10 +1781,10 @@ export default function App() {
           </button>
           <AccountMenu
             profile={profile}
-            email={session.user.email}
+            email={session.email}
             onLogout={handleLogout}
             onResetPassword={() => {
-              setRecoveryMode(true);
+              setPasswordResetMode(true);
             }}
           />
         </div>

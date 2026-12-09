@@ -15,7 +15,7 @@ does not require Chrome extension installation.
 - A built extension loaded as an unpacked extension
 
 The extension uses the same backend API and local offline FAQ as the web app.
-It does not use the web app's Supabase login or saved conversation-history
+It does not use the web app's Firebase login or saved conversation-history
 screen.
 
 ## Install from the repository

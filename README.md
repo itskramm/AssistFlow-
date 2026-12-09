@@ -21,7 +21,7 @@ optional and is intended for agents who work inside supported CRM platforms.
 - Gemini-powered troubleshooting and workplace support responses
 - Recent conversation context passed to the AI for follow-up questions
 - Optional CRM page context from the Chrome extension
-- Per-user profiles and conversation history in Supabase
+- Per-user profiles and conversation history in Firebase
 - Left-side conversation history in the web application
 - Thumbs-up and thumbs-down response feedback
 - Local FAQ fallback when the backend is unavailable
@@ -80,7 +80,7 @@ Open the web URL provided by your administrator, then sign in or create an
 account. No local installation or Chrome extension is required.
 
 The administrator must configure the deployed web app with a reachable backend
-and Supabase project. Never enter a Gemini API key into browser environment
+and Firebase project. Never enter a Gemini API key into browser environment
 variables.
 
 ### Option 2: Run the complete app locally
@@ -90,7 +90,7 @@ variables.
 - Python 3.11 or newer
 - Node.js 18 or newer and npm
 - A Google Gemini API key
-- A Supabase project for login and saved conversation history
+- A Firebase project for login and saved conversation history
 - Google Chrome 114 or newer if the extension is needed
 
 #### 1. Clone the repository
@@ -158,16 +158,13 @@ curl http://127.0.0.1:8000/api/health
 OpenAPI documentation is available at
 `http://127.0.0.1:8000/docs`. Use `python run.py --reload` during development.
 
-#### 5. Configure Supabase
+#### 5. Configure Firebase
 
-Create a Supabase project and enable **Email** under
-**Authentication → Providers**. Run `supabase/schema.sql` in the Supabase SQL
-Editor. The schema creates:
-
-- `profiles` for user details
-- `prompt_conversations` for saved chats
-- `prompt_history` for prompt/response exchanges
-- Row Level Security policies so users access only their own records
+Create a Firebase project, enable **Email/Password** and **Email link** in
+Authentication, create a Cloud Firestore database, and deploy the rules and indexes from
+`firestore.rules` and `firestore.indexes.json`. See the
+[Firebase migration guide](docs/FIREBASE_SCHEMA.md) for setup and the Firestore
+document layout.
 
 Configure the browser app:
 
@@ -179,13 +176,16 @@ Set the public browser variables in `webapp/.env.local`:
 
 ```env
 VITE_BACKEND_URL=http://127.0.0.1:8000
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your-key
+VITE_FIREBASE_API_KEY=your-firebase-web-api-key
+VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=your-project-id
+VITE_FIREBASE_APP_ID=your-firebase-app-id
 ```
 
-For older Supabase projects, `VITE_SUPABASE_ANON_KEY` can be used instead of
-`VITE_SUPABASE_PUBLISHABLE_KEY`. Never expose a Supabase service-role key,
-database password, or Gemini API key in the frontend.
+Firebase Auth sends account verification, password reset, and sign-in emails.
+EmailJS is reserved for custom application emails; no non-auth email flow is
+currently implemented. Never expose a Firebase service-account credential or
+Gemini API key in the frontend.
 
 #### 6. Start the web application
 
@@ -348,8 +348,9 @@ AssistFlow-/
 ├── webapp/                   # React/Vite standalone application
 ├── scripts/
 │   └── ingest_knowledge.py   # Build the ChromaDB knowledge index
-├── supabase/
-│   └── schema.sql            # Profiles and conversation-history schema
+├── firestore.rules           # Per-user Firestore access controls
+├── firestore.indexes.json    # Conversation/history query indexes
+├── supabase/                 # Legacy schema retained for existing data export
 ├── docs/                     # Deployment, testing, design, and project guides
 └── README.md
 ```
@@ -375,4 +376,4 @@ For production deployment, use the detailed guides:
 - [Web application guide](docs/WEBAPP.md)
 
 Keep Gemini and server credentials in the backend environment. Configure CORS,
-`VITE_BACKEND_URL`, and Supabase browser keys for the deployed frontend.
+`VITE_BACKEND_URL`, and the Firebase web app values for the deployed frontend.

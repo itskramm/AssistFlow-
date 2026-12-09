@@ -329,7 +329,7 @@ html, body, #root {
   accent-color: var(--accent-ink);
 }
 
-.login-magic-link {
+.login-email-action {
   padding: 0;
   border: 0;
   background: transparent;
@@ -339,12 +339,12 @@ html, body, #root {
   font-weight: 700;
 }
 
-.login-magic-link:hover:not(:disabled) {
+.login-email-action:hover:not(:disabled) {
   color: var(--accent-ink);
   text-decoration: underline;
 }
 
-.login-magic-link:disabled {
+.login-email-action:disabled {
   cursor: wait;
   opacity: 0.6;
 }
