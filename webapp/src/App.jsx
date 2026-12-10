@@ -349,7 +349,7 @@ function MessageRow({ message, selected, onFeedback, onRetry, onTopicSelect }) {
             {isError && onRetry && (
               <button className="retry-btn" onClick={() => onRetry(message.userText)}><Icon name="retry" /> Retry</button>
             )}
-            {!isError && (
+            {!isError && message.feedbackToken && message.historyId && (
               <div className="feedback-row">
                 <button
                   className={`feedback-btn ${message.feedback === 'up' ? 'active-up' : ''}`}
@@ -1047,6 +1047,7 @@ export default function App() {
   const [passwordResetMode, setPasswordResetMode] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
   const [profile, setProfile] = useState(null);
+  const [feedbackError, setFeedbackError] = useState('');
   const [announcements, setAnnouncements] = useState([]);
   const [accountRole, setAccountRole] = useState(null);
   const [messages,   setMessages]   = useState([]);
@@ -1234,6 +1235,7 @@ export default function App() {
           latency_ms: row.latency_ms,
           userText: row.prompt,
           historyId: row.id,
+          feedbackToken: row.feedback_token || null,
           createdAt: row.created_at,
         },
       ]))
@@ -1341,6 +1343,7 @@ export default function App() {
     response,
     source,
     latencyMs,
+    feedbackToken = null,
     channel = 'main',
     conversationId = null,
   }) => {
@@ -1353,6 +1356,7 @@ export default function App() {
         response,
         source,
         latency_ms: latencyMs ?? null,
+        ...(feedbackToken ? { feedback_token: feedbackToken } : {}),
         channel,
         created_at: serverTimestamp(),
       });
@@ -1431,6 +1435,7 @@ export default function App() {
     response,
     source,
     latencyMs,
+    feedbackToken = null,
     channel = 'main',
     conversationId = null,
     conversationPromise = null,
@@ -1449,6 +1454,7 @@ export default function App() {
         response,
         source,
         latencyMs,
+        feedbackToken,
         channel,
         conversationId: resolvedConversationId,
       });
@@ -1470,6 +1476,7 @@ export default function App() {
     pendingConversationRef.current = null;
     if (auth) await signOut(auth);
     setMessages([]);
+    setFeedbackError('');
     setSideMessages([]);
     setChatMode(false);
     setSidebarOpen(false);
@@ -1617,6 +1624,7 @@ export default function App() {
         id: assistantMessageId, sender: 'assistant',
         text: data.reply || 'The system responded but returned no guidance.',
         feedback: null, source: data.source || 'rag',
+        feedbackToken: data.feedback_token || null,
         latency_ms: data.latency_ms, userText: trimmed,
       }]);
       persistPromptHistoryInBackground({
@@ -1624,6 +1632,7 @@ export default function App() {
         response: data.reply || 'The system responded but returned no guidance.',
         source: data.source || 'rag',
         latencyMs: data.latency_ms,
+        feedbackToken: data.feedback_token || null,
         conversationPromise,
         requestVersion,
         messageId: assistantMessageId,
@@ -1774,23 +1783,25 @@ export default function App() {
   }, [authHeaders, persistPromptHistoryInBackground, sideLoading, sideMessages]);
 
   const handleFeedback = useCallback(async (messageId, rating) => {
-    setMessages(prev => prev.map(m => m.id === messageId ? { ...m, feedback: rating } : m));
     const msg  = messages.find(m => m.id === messageId);
-    const idx  = messages.findIndex(m => m.id === messageId);
-    const user = messages.slice(0, idx).reverse().find(m => m.sender === 'user');
-    if (!msg) return;
+    if (!msg?.feedbackToken) return;
     try {
-      if (db && msg.historyId && session?.uid) {
-        await updateDoc(doc(db, 'users', session.uid, 'history', msg.historyId), {
-          rating: rating === 'up' ? 1 : 2,
-        });
-      }
-      await fetch(`${BACKEND_URL}/api/feedback`, {
+      const response = await fetch(`${BACKEND_URL}/api/feedback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...await authHeaders() },
-        body: JSON.stringify({ message: user?.text || '', reply: msg.text, rating: rating === 'up' ? 1 : 2 }),
+        body: JSON.stringify({ feedback_token: msg.feedbackToken, rating: rating === 'up' ? 1 : 2 }),
       });
-    } catch { /**/ }
+      if (!response.ok) throw new Error(`Feedback request failed (${response.status})`);
+      const result = await response.json();
+      const recordedRating = result.rating === 'thumbs_up' ? 'up' : 'down';
+      setMessages(prev => prev.map(m => m.id === messageId ? { ...m, feedback: recordedRating } : m));
+      setFeedbackError('');
+      if (db && msg.historyId && session?.uid) {
+        await updateDoc(doc(db, 'users', session.uid, 'history', msg.historyId), {
+          rating: recordedRating === 'up' ? 1 : 2,
+        }).catch(error => console.error('Unable to update local feedback history:', error));
+      }
+    } catch { setFeedbackError('Unable to save feedback. Please try again.'); }
   }, [authHeaders, messages, session]);
 
   // ── New chat ──
@@ -1948,6 +1959,8 @@ export default function App() {
           />
         </div>
       </header>
+
+      {feedbackError && <div className="feedback-error" role="alert">{feedbackError}</div>}
 
       {announcements.length > 0 && <section className="announcement-banner" aria-label="Announcements">
         <strong>{announcements[0].title}</strong><span>{announcements[0].body}</span>

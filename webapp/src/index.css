@@ -667,6 +667,7 @@ html.dark .status-pill.offline { background: #450a0a; color: #fca5a5; }
   overflow: auto;
 }
 .announcement-banner span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-error { padding: 8px 20px; color: #922b22; background: #fff1f0; }
 .announcement-banner details { margin-left: auto; flex-shrink: 0; }
 .announcement-banner details[open] { flex-basis: 100%; }
 .announcement-banner summary { cursor: pointer; color: var(--accent-ink); }

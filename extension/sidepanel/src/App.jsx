@@ -186,7 +186,7 @@ function MessageBubble({ message, onFeedback, onRetry, onTopicSelect }) {
             )}
 
             {/* Thumbs up/down — not shown on error messages */}
-            {!isError && (
+            {!isError && message.feedbackToken && (
               <div className="feedback-row" aria-label="Rate this response">
                 <button
                   className={`feedback-btn ${message.feedback === 'up' ? 'active-up' : ''}`}
@@ -235,6 +235,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [pairCode, setPairCode] = useState('');
   const [pairError, setPairError] = useState('');
+  const [feedbackError, setFeedbackError] = useState('');
   const [pairBusy, setPairBusy] = useState(false);
   const [messages,     setMessages]     = useState([WELCOME_MESSAGE]);
   const [input,        setInput]        = useState('');
@@ -253,6 +254,8 @@ export default function App() {
 
   const chatEndRef = useRef(null);
   const inputRef   = useRef(null);
+  const activeUidRef = useRef(null);
+  const sessionVersionRef = useRef(0);
 
   // Connectivity ref — does NOT cause re-renders, used only in sendMessage logic.
   // true  = backend known unreachable, serve FAQ instantly
@@ -263,7 +266,22 @@ export default function App() {
     if (!auth) { setAuthLoading(false); return undefined; }
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async user => {
-      if (!user) { if (active) { setAuthUser(null); setAuthLoading(false); } return; }
+      if (!user) {
+        if (active) {
+          sessionVersionRef.current += 1;
+          activeUidRef.current = null;
+          setAuthUser(null); setAuthLoading(false);
+          setMessages([WELCOME_MESSAGE]); setInput(''); setSelectedText(''); setPageContext(null); setFeedbackError(''); setIsLoading(false);
+          isOffline.current = false; setStatus('Online');
+        }
+        return;
+      }
+      if (active && activeUidRef.current && activeUidRef.current !== user.uid) {
+        sessionVersionRef.current += 1;
+        setMessages([WELCOME_MESSAGE]); setInput(''); setSelectedText(''); setPageContext(null); setFeedbackError(''); setIsLoading(false);
+        setAuthUser(null); isOffline.current = false; setStatus('Online');
+      }
+      activeUidRef.current = user.uid;
       try {
         const token = await getIdToken(user, true);
         let response;
@@ -385,6 +403,7 @@ export default function App() {
   const sendMessage = useCallback(async (text) => {
     const trimmed = (text || '').trim();
     if (!trimmed || isLoading || !authUser) return;
+    const sessionVersion = sessionVersionRef.current;
 
     const userMsg = { id: Date.now(), sender: 'user', text: trimmed, feedback: null, source: null };
     setMessages((prev) => [...prev, userMsg]);
@@ -433,6 +452,7 @@ export default function App() {
         throw error;
       }
       const data = await res.json();
+      if (sessionVersion !== sessionVersionRef.current) return;
 
       // Successful response — ensure offline flag is clear
       isOffline.current = false;
@@ -441,6 +461,7 @@ export default function App() {
         sender:     'assistant',
         text:       data.reply || 'The system responded but returned no guidance.',
         feedback:   null,
+        feedbackToken: data.feedback_token || null,
         source:     data.source || 'rag',
         latency_ms: data.latency_ms,
         userText:   trimmed,
@@ -449,6 +470,7 @@ export default function App() {
         ? 'Online'
         : 'Offline');
     } catch (error) {
+      if (sessionVersion !== sessionVersionRef.current) return;
       if (error.status === 401 || error.status === 403) {
         setMessages((prev) => [...prev, {
           id: Date.now() + 1, sender: 'assistant',
@@ -471,7 +493,7 @@ export default function App() {
         userText: trimmed,
       }]);
     } finally {
-      setIsLoading(false);
+      if (sessionVersion === sessionVersionRef.current) setIsLoading(false);
     }
   }, [authUser, isLoading, messages, pageContext]);
 
@@ -494,28 +516,23 @@ export default function App() {
   // Feedback
   // ---------------------------------------------------------------------------
   const handleFeedback = useCallback(async (messageId, rating) => {
-    setMessages((prev) =>
-      prev.map((m) => (m.id === messageId ? { ...m, feedback: rating } : m))
-    );
-
     const msg      = messages.find((m) => m.id === messageId);
-    const msgIndex = messages.findIndex((m) => m.id === messageId);
-    const userMsg  = messages.slice(0, msgIndex).reverse().find((m) => m.sender === 'user');
-    if (!msg) return;
+    if (!msg?.feedbackToken) return;
+    const sessionVersion = sessionVersionRef.current;
 
     try {
-      await fetch(`${BACKEND_URL}/api/feedback`, {
+      const response = await fetch(`${BACKEND_URL}/api/feedback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await getIdToken(authUser)}` },
-        body: JSON.stringify({
-          message: userMsg?.text || '',
-          reply:   msg.text,
-          rating:  rating === 'up' ? 1 : 2,
-        }),
+        body: JSON.stringify({ feedback_token: msg.feedbackToken, rating: rating === 'up' ? 1 : 2 }),
       });
-    } catch {
-      // Best-effort — don't surface feedback errors to the agent
-    }
+      if (!response.ok) throw new Error(`Feedback request failed (${response.status})`);
+      const result = await response.json();
+      if (sessionVersion !== sessionVersionRef.current) return;
+      setMessages(prev => prev.map(message => message.id === messageId
+        ? { ...message, feedback: result.rating === 'thumbs_up' ? 'up' : 'down' } : message));
+      setFeedbackError('');
+    } catch { if (sessionVersion === sessionVersionRef.current) setFeedbackError('Unable to save feedback. Please try again.'); }
   }, [authUser, messages]);
 
   // ---------------------------------------------------------------------------
@@ -564,6 +581,8 @@ export default function App() {
           </span>
         </div>
       </header>
+
+      {feedbackError && <p role="alert">{feedbackError}</p>}
 
       <SelectedTextBanner
         text={selectedText}

@@ -4,13 +4,15 @@ import './admin.css';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
 const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
-const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
+const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
 
 export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [section, setSection] = useState('Overview');
   const [overview, setOverview] = useState(null);
   const [users, setUsers] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
+  const [feedback, setFeedback] = useState([]);
+  const [feedbackCursor, setFeedbackCursor] = useState(null);
   const [announcementCursor, setAnnouncementCursor] = useState(null);
   const [announcementTitle, setAnnouncementTitle] = useState('');
   const [announcementBody, setAnnouncementBody] = useState('');
@@ -64,9 +66,20 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     finally { setLoading(false); }
   }, [api]);
 
+  const loadFeedback = useCallback(async (page = null) => {
+    setLoading(true); setError('');
+    try {
+      const params = page ? `?page_token=${encodeURIComponent(page)}` : '';
+      const data = await api(`/api/admin/feedback${params}`);
+      setFeedback(data.items); setFeedbackCursor(data.next_page_token);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [api]);
+
   useEffect(() => { if (section === 'Overview' || section === 'System Health') void loadOverview(); }, [section, loadOverview]);
   useEffect(() => { if (['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section)) void loadUsers(); }, [section, loadUsers]);
   useEffect(() => { if (section === 'Announcements') void loadAnnouncements(); }, [section, loadAnnouncements]);
+  useEffect(() => { if (section === 'Feedback') void loadFeedback(); }, [section, loadFeedback]);
 
   const createAnnouncement = async (event, status) => {
     event.preventDefault(); setError('');
@@ -143,9 +156,9 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <Metric label="AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
           <Metric label="Successful AI responses" value={overview.ai?.successful ?? 'Unavailable'} />
           <Metric label="Failed chat requests" value={overview.ai?.failed ?? 'Unavailable'} />
-          <Metric label="Positive feedback rate" value={overview.ai?.positive_feedback_rate == null ? 'Unavailable' : `${overview.ai.positive_feedback_rate}%`} />
+          <Metric label="Verified positive feedback rate" value={overview.ai?.positive_feedback_rate == null ? 'Unavailable' : `${overview.ai.positive_feedback_rate}%`} />
           <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
-          <p className="admin-note">Account counts are current Firestore totals. AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Positive feedback rate is positive ratings divided by all ratings in that period; it is not AI accuracy.</p>
+          <p className="admin-note">Account counts are current Firestore totals. AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Verified positive feedback rate is positive ratings divided by response-bound ratings in that period; it is not AI accuracy.</p>
           </div>
           {overview.ai?.requests != null && <section className="admin-chart" aria-label="AI requests by day"><h2>AI requests by day</h2><div className="admin-bars">
             {overview.requests_by_day.map(row => <div key={row.date} title={`${row.date}: ${row.requests} requests`}>
@@ -188,7 +201,15 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
         </div> : <div className="admin-state">No announcements yet.</div>}
         {announcementCursor && <button className="admin-next" onClick={() => loadAnnouncements(announcementCursor)}>Next page</button>}
       </section>}
-      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Roles and Permissions', 'Announcements'].includes(section) &&
+      {!loading && section === 'Feedback' && <section className="admin-users">
+        <p className="admin-note">One recorded rating per signed chat response. Prompt and reply text are excluded.</p>
+        {feedback.length ? <div className="admin-table-wrap"><table><thead><tr><th>Date (UTC)</th><th>Rating</th><th>Source</th><th>Account UID</th></tr></thead><tbody>
+          {feedback.map(item => <tr key={item.id}><td>{item.created_at ? new Date(item.created_at).toLocaleString(undefined, { timeZone: 'UTC' }) : 'Unavailable'}</td>
+            <td>{item.rating === 1 ? 'Positive' : 'Negative'}</td><td>{item.source}</td><td>{item.uid}</td></tr>)}
+        </tbody></table></div> : <div className="admin-state">No verified feedback recorded.</div>}
+        {feedbackCursor && <button className="admin-next" onClick={() => loadFeedback(feedbackCursor)}>Next page</button>}
+      </section>}
+      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Roles and Permissions', 'Announcements', 'Feedback'].includes(section) &&
         <div className="admin-state">This module is not connected to a backend data source yet.</div>}
     </section>
   </main>;

@@ -22,6 +22,7 @@ flowchart LR
 | Capability | User | Admin | Superadmin |
 |---|---:|---:|---:|
 | Existing chatbot, authorized own history, feedback | Yes | Yes | Yes |
+| Review privacy-safe feedback records | No | Yes | Yes |
 | Read current identity | Yes | Yes | Yes |
 | Read account counts and search users | No | Yes | Yes |
 | Suspend/reactivate regular users | No | Yes | Yes |
@@ -43,12 +44,13 @@ Existing data remains in `users/{uid}`, with unbounded conversation and history 
 | `audit_logs` | Server-recorded status changes and initial provisioning | Writes implemented; no client access |
 | `usage_metrics/{YYYY-MM-DD}` | Daily chat, source, latency, and feedback counters | Written by FastAPI after chat/feedback; no prompts or replies |
 | `announcements` | Draft and published messages for the chat view | Admin API writes with audit records; public API returns published records to signed-in users |
+| `feedback` | One rating per server-issued chat response | Server-only writes; administrator list omits prompts and replies |
 | `otp_challenges` | Hashed, expiring signup challenges | Server-only reads and writes |
 | `extension_pairings` | Hashed, single-use five-minute codes keyed by Firebase UID | Server-only reads and writes |
 
-`requests` counts authenticated `/api/chat` calls; `successful_ai` counts responses sourced from RAG or general Gemini guidance; `failed` counts requests that raised an unhandled chat-service error. Offline and fallback responses have separate source counters. Average latency divides the recorded latency sum by its sample count. Positive feedback rate divides positive submissions by all positive and negative submissions in the selected UTC window; submissions are not yet deduplicated or tied to a verified message.
+`requests` counts authenticated `/api/chat` calls; `successful_ai` counts responses sourced from RAG or general Gemini guidance; `failed` counts requests that raised an unhandled chat-service error. Offline and fallback responses have separate source counters. Average latency divides the recorded latency sum by its sample count. Verified positive feedback rate divides `verified_positive_feedback` by the sum of verified positive and negative ratings in the selected UTC window. A signed, UID-bound token links each rating to one backend chat response and a Firestore create precondition prevents replay from increasing counters. This measures submitted ratings, not AI accuracy. Earlier unsigned feedback counters remain in Firestore but are excluded from this rate.
 
-All other requested collections (knowledge documents, versions, feedback, security events, system metrics/settings) are not added. Firestore's unmatched paths remain denied by default, including direct client access to announcements. The published-announcement query requires the composite index in `firestore.indexes.json`. No database reset or data migration is performed.
+All other requested collections (knowledge documents, versions, security events, system metrics/settings) are not added. Firestore's unmatched paths remain denied by default, including direct client access to announcements and feedback. The published-announcement query requires the composite index in `firestore.indexes.json`. No database reset or data migration is performed.
 
 ## API
 
@@ -62,11 +64,12 @@ All other requested collections (knowledge documents, versions, feedback, securi
 | `GET /api/superadmin/health` | Superadmin | FastAPI and Firestore measured through successful request; other providers unverified |
 | `GET /api/announcements` | Verified active user or higher | Latest 20 published announcements |
 | `GET /api/admin/announcements` | Admin/superadmin | Paginated draft and published announcements |
+| `GET /api/admin/feedback` | Admin/superadmin | Paginated verified ratings, source, time and account UID; no conversation content |
 | `POST /api/admin/announcements` | Admin/superadmin | Create a draft or publish an announcement; audited |
 | `PATCH /api/admin/announcements/{id}/status` | Admin/superadmin | Publish or unpublish an announcement; audited |
 | `POST /api/extension/pairings` | Verified active user | Issue a single-use pairing code for either Chrome extension |
 | `POST /api/extension/redeem` | Pairing code | Consume the code and return a Firebase custom sign-in token for the same UID; the legacy widget also receives the public Firebase web API key |
-| Existing `/api/chat`, `/api/offline-query`, `/api/feedback` | Verified active user or higher | Existing chat/feedback features, now token-protected |
+| Existing `/api/chat`, `/api/offline-query`, `/api/feedback` | Verified active user or higher | Existing chat and offline features; chat issues a seven-day feedback token when configured, and feedback accepts that token once |
 
 The frontend redirects the existing authenticated session to `/chat`, `/admin` or `/superadmin` using `/api/me`. Backend checks remain authoritative. Vercel's Vite static deployment serves the app entry point; verify deep-link fallback in the target Vercel project. Both Chrome clients can pair to that same account with a five-minute code and send refreshed Firebase ID tokens on chat requests. The primary side panel uses the Firebase SDK; the older widget uses Firebase's token exchange and refresh REST endpoints. Local bundled FAQ fallback remains available after connection.
 
@@ -90,18 +93,23 @@ The script sets the Firebase `role=superadmin` claim, updates the server-managed
 
 ## Deployment configuration
 
-- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS` with custom-token signing capability; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY` and `EXTENSION_PAIRING_HMAC_KEY` (separate keys, at least 32 random characters each), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, and public `FIREBASE_WEB_API_KEY` on the backend.
+- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS` with custom-token signing capability; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY`, `EXTENSION_PAIRING_HMAC_KEY`, and `FEEDBACK_HMAC_KEY` (separate keys, at least 32 random characters each), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, and public `FIREBASE_WEB_API_KEY` on the backend. Without `FEEDBACK_HMAC_KEY`, chat still works but rating controls are unavailable.
 - Frontend: retain existing `VITE_FIREBASE_*` values and `VITE_BACKEND_URL`. Remove legacy `VITE_EMAILJS_*` settings after backend credentials are configured.
 - Primary extension: set the same public `VITE_FIREBASE_*` values plus `VITE_BACKEND_URL` and `VITE_WEBAPP_URL` before building. Legacy widget: update its backend URL and manifest host permissions for the intended deployment.
 - The primary extension build uses Vite 8 and needs Node.js 20.19+ or 22.12+. The local extension dependency audit reported zero advisories after the upgrade; no deployed extension was verified.
+- Deploy updated web and extension clients with the backend feedback endpoint; older clients submit unsigned feedback and receive HTTP 422. Existing history remains readable, but old responses without a token cannot be newly rated through the verified endpoint.
 - Firebase: deploy existing `firestore.rules` and `firestore.indexes.json`; no new client-write rule is required for admin operations because they use server SDK and validate permissions in FastAPI.
 - Vercel/Render: set `CORS_ALLOWED_ORIGINS` to a comma-separated list of exact frontend and Chrome extension origins (`https://...`, `chrome-extension://<id>`). The default permits only local development ports 3000 and 5173; wildcard origins are ignored. Configure this before switching the deployed backend to this branch.
 - No Firebase, Gemini, or EmailJS live integration was exercised in this environment.
 - Firestore Emulator started successfully and accepted the updated rules syntax with a demo project. No rules behavior suite or live Firestore validation was run.
 
+## Local verification
+
+The backend suite passed with 26 tests and one emulator-only skip. The skipped replay test passed separately against the Firestore emulator using `demo-assistflow`; it verified an atomic first rating and no additional count on replay. The web test suite passed three tests. Web and primary extension production builds passed. The direct admin-feedback API test denied a regular user; token tests covered tampering, expiration, and use by another UID. The primary extension now clears in-memory conversation state on sign-out or account change and ignores in-flight responses from the former session; Chrome runtime behavior remains unverified. These tests use mocks except for the specified Firestore emulator replay test. No live Firebase Authentication, EmailJS, Gemini, Chrome runtime, or deployed environment was tested.
+
 ## Rollback
 
-Switch back to the branch that preceded `feat/admin-superadmin-management`. No database deletion or schema migration is required. To revoke the provisioned role, an authorized operator must remove/update the custom role claim and restore the profile role consistently; inconsistent records deny access. Keep Firestore data and audit records during rollback.
+Switch back to the branch that preceded `feat/admin-superadmin-management`. No database deletion or schema migration is required. Roll back the web app, primary extension, and backend feedback contract together; a new client cannot submit its token to the old feedback endpoint and an old client cannot submit unsigned ratings to the new endpoint. To revoke the provisioned role, an authorized operator must remove/update the custom role claim and restore the profile role consistently; inconsistent records deny access. Keep Firestore data and audit records during rollback.
 
 ## Remaining work before merge
 

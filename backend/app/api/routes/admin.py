@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from google.cloud import firestore
 from pydantic import BaseModel, Field
 
 from app.api.auth import _firebase_clients, admin_only, superadmin_only, user_or_admin
@@ -31,11 +32,11 @@ def overview(request: Request, days: int = 30, identity: dict = Depends(admin_on
     snapshots = list(db.get_all([db.collection("usage_metrics").document(day) for day in dates]))
     rows = {snap.id: snap.to_dict() for snap in snapshots if snap.exists}
     count_metric = lambda field: sum((row or {}).get(field, 0) for row in rows.values())
-    feedback_total = count_metric("positive_feedback") + count_metric("negative_feedback")
+    feedback_total = count_metric("verified_positive_feedback") + count_metric("verified_negative_feedback")
     latency_count = count_metric("latency_count")
     ai = ({"requests": count_metric("requests"), "successful": count_metric("successful_ai"),
            "failed": count_metric("failed"),
-           "positive_feedback_rate": round(100 * count_metric("positive_feedback") / feedback_total, 1) if feedback_total else None,
+           "positive_feedback_rate": round(100 * count_metric("verified_positive_feedback") / feedback_total, 1) if feedback_total else None,
            "average_latency_ms": round(count_metric("latency_sum_ms") / latency_count, 1) if latency_count else None}
           if rows else {})
     return {"accounts": {"total": account_total, "suspended": suspended},
@@ -65,6 +66,22 @@ def list_users(request: Request, limit: int = 25, page_token: str | None = None,
                        "role": d.get("role", "User"), "status": d.get("status", "active"),
                        "created_at": str(d.get("created_at", ""))} for d in docs],
             "next_page_token": page[-1].id if len(page) == limit else None}
+
+
+@router.get("/admin/feedback")
+def list_feedback(request: Request, page_token: str | None = None,
+                  identity: dict = Depends(admin_only)):
+    collection = request.state.firestore.collection("feedback")
+    query = collection.order_by("created_at", direction=firestore.Query.DESCENDING).limit(25)
+    if page_token:
+        cursor = collection.document(page_token).get()
+        if not cursor.exists:
+            raise HTTPException(status_code=422, detail="Invalid page token")
+        query = query.start_after(cursor)
+    docs = list(query.stream())
+    return {"items": [{"id": doc.id, "uid": doc.get("uid"), "rating": doc.get("rating"),
+                       "source": doc.get("source"), "created_at": doc.get("created_at")} for doc in docs],
+            "next_page_token": docs[-1].id if len(docs) == 25 else None}
 
 
 class AccountStatus(BaseModel):

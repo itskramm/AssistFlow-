@@ -57,10 +57,29 @@ def test_overview_uses_recorded_daily_counts():
             return [SimpleNamespace(id=day, exists=True, to_dict=lambda: {
                 "requests": 2, "successful_ai": 1, "failed": 1,
                 "latency_sum_ms": 200, "latency_count": 2,
-                "positive_feedback": 1, "negative_feedback": 1,
+                "verified_positive_feedback": 1, "verified_negative_feedback": 1,
             })]
 
     result = overview(SimpleNamespace(state=SimpleNamespace(firestore=DB())), days=1, identity={})
     assert result["accounts"] == {"total": 3, "suspended": 1}
     assert result["ai"] == {"requests": 2, "successful": 1, "failed": 1,
                             "positive_feedback_rate": 50.0, "average_latency_ms": 100.0}
+
+
+def test_legacy_unsigned_feedback_is_not_displayed_as_verified():
+    day = datetime.now(timezone.utc).date().isoformat()
+
+    class Query:
+        def count(self): return self
+        def get(self): return [[SimpleNamespace(value=0)]]
+        def where(self, *args): return self
+
+    class DB:
+        def collection(self, name): return Query() if name == "users" else self
+        def document(self, value): return value
+        def get_all(self, refs):
+            return [SimpleNamespace(id=day, exists=True,
+                                    to_dict=lambda: {"positive_feedback": 100, "negative_feedback": 1})]
+
+    result = overview(SimpleNamespace(state=SimpleNamespace(firestore=DB())), days=1, identity={})
+    assert result["ai"]["positive_feedback_rate"] is None

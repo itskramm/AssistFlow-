@@ -103,7 +103,7 @@ service cloud.firestore {
             'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'created_at'
           ])
           && request.resource.data.keys().hasOnly([
-            'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'rating', 'created_at'
+            'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'rating', 'feedback_token', 'created_at'
           ])
           && (request.resource.data.conversation_id == null
             || (request.resource.data.conversation_id is string
@@ -114,6 +114,9 @@ service cloud.firestore {
           && request.resource.data.source is string
           && (request.resource.data.latency_ms == null || request.resource.data.latency_ms is number)
           && request.resource.data.channel in ['main', 'sidebar']
+          && (!('feedback_token' in request.resource.data)
+            || (request.resource.data.feedback_token is string
+              && request.resource.data.feedback_token.size() <= 512))
           && (!('rating' in request.resource.data)
             || request.resource.data.rating == null
             || request.resource.data.rating in [1, 2])
