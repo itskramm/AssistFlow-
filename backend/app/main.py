@@ -21,7 +21,7 @@ from app.api.routes.admin import router as admin_router
 from app.api.routes.otp import router as otp_router
 from app.api.routes.extension_pairing import router as extension_router
 from app.api.routes.announcements import router as announcements_router
-from app.core.config import LOG_LEVEL
+from app.core.config import CORS_ALLOWED_ORIGINS, LOG_LEVEL
 from app.core.logging_config import setup_logging
 from app.services.chat_service import ChatService
 
@@ -47,10 +47,10 @@ app.add_middleware(RequestLoggingMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins (safe for public API)
-    allow_credentials=False,  # Must be False when using "*"
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(chat_router)

@@ -31,3 +31,9 @@ OFFLINE_DB_PATH: str = _configured_path(
 FASTAPI_HOST:    str = os.getenv("FASTAPI_HOST", "0.0.0.0")
 FASTAPI_PORT:    int = int(os.getenv("FASTAPI_PORT", "8000"))
 LOG_LEVEL:       str = os.getenv("LOG_LEVEL", "INFO")
+CORS_ALLOWED_ORIGINS: list[str] = [
+    origin.strip().rstrip("/") for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",") if origin.strip() and origin.strip() != "*"
+]
