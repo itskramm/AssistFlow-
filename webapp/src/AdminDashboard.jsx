@@ -4,12 +4,16 @@ import './admin.css';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
 const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
-const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
+const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
 
 export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [section, setSection] = useState('Overview');
   const [overview, setOverview] = useState(null);
   const [users, setUsers] = useState([]);
+  const [announcements, setAnnouncements] = useState([]);
+  const [announcementCursor, setAnnouncementCursor] = useState(null);
+  const [announcementTitle, setAnnouncementTitle] = useState('');
+  const [announcementBody, setAnnouncementBody] = useState('');
   const [cursor, setCursor] = useState(null);
   const [query, setQuery] = useState('');
   const [days, setDays] = useState(30);
@@ -50,8 +54,40 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     finally { setLoading(false); }
   }, [api, query]);
 
+  const loadAnnouncements = useCallback(async (page = null) => {
+    setLoading(true); setError('');
+    try {
+      const params = page ? `?page_token=${encodeURIComponent(page)}` : '';
+      const data = await api(`/api/admin/announcements${params}`);
+      setAnnouncements(data.items); setAnnouncementCursor(data.next_page_token);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [api]);
+
   useEffect(() => { if (section === 'Overview' || section === 'System Health') void loadOverview(); }, [section, loadOverview]);
   useEffect(() => { if (['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section)) void loadUsers(); }, [section, loadUsers]);
+  useEffect(() => { if (section === 'Announcements') void loadAnnouncements(); }, [section, loadAnnouncements]);
+
+  const createAnnouncement = async (event, status) => {
+    event.preventDefault(); setError('');
+    if (!announcementTitle.trim() || !announcementBody.trim()) {
+      setError('Title and message are required.'); return;
+    }
+    try {
+      await api('/api/admin/announcements', { method: 'POST', body: JSON.stringify({ title: announcementTitle.trim(), body: announcementBody.trim(), status }) });
+      setAnnouncementTitle(''); setAnnouncementBody('');
+      await loadAnnouncements();
+    } catch (e) { setError(e.message); }
+  };
+
+  const changeAnnouncementStatus = async (id, status) => {
+    if (!window.confirm(`${status === 'published' ? 'Publish' : 'Unpublish'} this announcement?`)) return;
+    setError('');
+    try {
+      await api(`/api/admin/announcements/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      await loadAnnouncements();
+    } catch (e) { setError(e.message); }
+  };
 
   const changeStatus = async (uid, status) => {
     if (!window.confirm(`${status === 'suspended' ? 'Suspend' : 'Reactivate'} this account?`)) return;
@@ -133,7 +169,26 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
         </tbody></table></div> : !loading && <div className="admin-state">No matching accounts.</div>}
         {cursor && <button className="admin-next" onClick={() => loadUsers(cursor)}>Next page</button>}
       </section>}
-      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) &&
+      {!loading && section === 'Announcements' && <section className="admin-users">
+        <form className="admin-announcement-form" onSubmit={e => createAnnouncement(e, 'draft')}>
+          <label htmlFor="announcement-title">Title</label>
+          <input id="announcement-title" maxLength={120} required value={announcementTitle} onChange={e => setAnnouncementTitle(e.target.value)} />
+          <label htmlFor="announcement-body">Message</label>
+          <textarea id="announcement-body" maxLength={2000} required rows={4} value={announcementBody} onChange={e => setAnnouncementBody(e.target.value)} />
+          <div><button type="submit">Save draft</button> <button type="button" onClick={e => createAnnouncement(e, 'published')}>Publish</button></div>
+        </form>
+        {announcements.length ? <div className="admin-announcement-list">
+          {announcements.map(item => <article key={item.id} className="admin-announcement">
+            <div><h2>{item.title}</h2><span>{item.status}</span></div>
+            <p>{item.body}</p>
+            <button onClick={() => changeAnnouncementStatus(item.id, item.status === 'published' ? 'draft' : 'published')}>
+              {item.status === 'published' ? 'Unpublish' : 'Publish'}
+            </button>
+          </article>)}
+        </div> : <div className="admin-state">No announcements yet.</div>}
+        {announcementCursor && <button className="admin-next" onClick={() => loadAnnouncements(announcementCursor)}>Next page</button>}
+      </section>}
+      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Roles and Permissions', 'Announcements'].includes(section) &&
         <div className="admin-state">This module is not connected to a backend data source yet.</div>}
     </section>
   </main>;

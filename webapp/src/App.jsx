@@ -1047,6 +1047,7 @@ export default function App() {
   const [passwordResetMode, setPasswordResetMode] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
   const [profile, setProfile] = useState(null);
+  const [announcements, setAnnouncements] = useState([]);
   const [accountRole, setAccountRole] = useState(null);
   const [messages,   setMessages]   = useState([]);
   const [sideMessages, setSideMessages] = useState([]);
@@ -1480,6 +1481,16 @@ export default function App() {
   const authHeaders = useCallback(() => (
     session ? getIdToken(session).then(token => ({ Authorization: `Bearer ${token}` })) : Promise.resolve({})
   ), [session]);
+
+  useEffect(() => {
+    if (!session) { setAnnouncements([]); return; }
+    let active = true;
+    authHeaders().then(headers => fetch(`${BACKEND_URL}/api/announcements`, { headers }))
+      .then(response => response.ok ? response.json() : Promise.reject(new Error('Announcements unavailable')))
+      .then(data => { if (active) setAnnouncements(data.items || []); })
+      .catch(() => { if (active) setAnnouncements([]); });
+    return () => { active = false; };
+  }, [session, authHeaders]);
 
   const createExtensionPairing = useCallback(async () => {
     const token = await getIdToken(session, true);
@@ -1937,6 +1948,13 @@ export default function App() {
           />
         </div>
       </header>
+
+      {announcements.length > 0 && <section className="announcement-banner" aria-label="Announcements">
+        <strong>{announcements[0].title}</strong><span>{announcements[0].body}</span>
+        {announcements.length > 1 && <details><summary>View all {announcements.length} announcements</summary>
+          <ul>{announcements.map(item => <li key={item.id}><strong>{item.title}</strong><p>{item.body}</p></li>)}</ul>
+        </details>}
+      </section>}
 
       {/* ── Main ── */}
       <div className="workspace-shell">
