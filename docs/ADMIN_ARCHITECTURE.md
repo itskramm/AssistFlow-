@@ -80,6 +80,7 @@ The script sets the Firebase `role=superadmin` claim, updates the server-managed
 - Firebase: deploy existing `firestore.rules` and `firestore.indexes.json`; no new client-write rule is required for admin operations because they use server SDK and validate permissions in FastAPI.
 - Vercel/Render: configure production CORS to the actual web origins before production use (current FastAPI CORS remains wildcard).
 - No Firebase, Gemini, or EmailJS live integration was exercised in this environment.
+- Firestore Emulator started successfully and accepted the updated rules syntax with a demo project. No rules behavior suite or live Firestore validation was run.
 
 ## Rollback
 

@@ -9,7 +9,8 @@ service cloud.firestore {
       let path = /databases/$(database)/documents/users/$(uid);
       return exists(path)
         && (!('status' in get(path).data) || get(path).data.status == 'active')
-        && (!('disabled' in get(path).data) || get(path).data.disabled != true);
+        && (!('disabled' in get(path).data) || get(path).data.disabled != true)
+        && (!('otp_verified' in get(path).data) || get(path).data.otp_verified == true);
     }
 
     function verifiedOwner(uid) {
