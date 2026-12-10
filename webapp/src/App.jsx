@@ -911,7 +911,10 @@ function PasswordResetScreen({ onComplete }) {
   );
 }
 
-function AccountMenu({ profile, email, onLogout, onResetPassword }) {
+function AccountMenu({ profile, email, onLogout, onResetPassword, onPairExtension }) {
+  const [pairingCode, setPairingCode] = useState('');
+  const [pairingError, setPairingError] = useState('');
+  const [pairingBusy, setPairingBusy] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const displayName = profile?.full_name || email?.split('@')[0] || 'Account';
   const initials = displayName
@@ -962,6 +965,20 @@ function AccountMenu({ profile, email, onLogout, onResetPassword }) {
           <button className="account-reset" type="button" onClick={onResetPassword} role="menuitem">
             Reset password
           </button>
+          <button className="account-reset" type="button" role="menuitem" disabled={pairingBusy}
+            onClick={async () => {
+              setPairingBusy(true);
+              setPairingError('');
+              try {
+                const result = await onPairExtension();
+                setPairingCode(result.code);
+              } catch (error) { setPairingError(error.message); }
+              finally { setPairingBusy(false); }
+            }}>
+            Connect Chrome extension
+          </button>
+          {pairingCode && <p role="status">Enter this code in the extension within five minutes: <strong>{pairingCode}</strong></p>}
+          {pairingError && <p role="alert">{pairingError}</p>}
           <button className="account-signout" type="button" onClick={onLogout} role="menuitem">
             Sign out
           </button>
@@ -1464,6 +1481,16 @@ export default function App() {
     session ? getIdToken(session).then(token => ({ Authorization: `Bearer ${token}` })) : Promise.resolve({})
   ), [session]);
 
+  const createExtensionPairing = useCallback(async () => {
+    const token = await getIdToken(session, true);
+    const response = await fetch(`${BACKEND_URL}/api/extension/pairings`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || 'Unable to create pairing code.');
+    return body;
+  }, [session]);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     try { localStorage.setItem('smartops-dark', String(darkMode)); } catch { /**/ }
@@ -1903,6 +1930,7 @@ export default function App() {
             profile={profile}
             email={session.email}
             onLogout={handleLogout}
+            onPairExtension={createExtensionPairing}
             onResetPassword={() => {
               setPasswordResetMode(true);
             }}

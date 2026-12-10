@@ -14,9 +14,9 @@ does not require Chrome extension installation.
 - The AssistFlow backend running at `http://127.0.0.1:8000`
 - A built extension loaded as an unpacked extension
 
-The extension uses the same backend API and local offline FAQ as the web app.
-It does not use the web app's Firebase login or saved conversation-history
-screen.
+The extension uses the same Firebase account and backend API as the web app.
+It keeps its bundled FAQ for offline use. Conversation history remains in the
+web app.
 
 ## Install from the repository
 
@@ -24,6 +24,7 @@ From the repository root:
 
 ```bash
 cd extension/sidepanel
+cp .env.example .env.local
 npm install
 npm run build
 ```
@@ -42,6 +43,18 @@ This creates the installable bundle in `extension/sidepanel/dist/`.
 After changing extension source files, run `npm run build` again and click the
 reload button on the AssistFlow card in `chrome://extensions`.
 
+Set `VITE_FIREBASE_*` to the same public Firebase web app settings as `webapp/`.
+Set `VITE_BACKEND_URL` and `VITE_WEBAPP_URL` for the environment you are using.
+The backend needs `EXTENSION_PAIRING_HMAC_KEY` (at least 32 random characters)
+and Firebase Admin credentials capable of creating custom tokens. Never put a
+service-account key or pairing HMAC key in the extension.
+
+To connect, sign in through the existing AssistFlow web login, open the account
+menu in chat, select **Connect Chrome extension**, and enter the code in the
+side panel within five minutes. The code is single use. The extension stores
+its Firebase session locally and refreshes ID tokens through Firebase Auth.
+Use **Sign out** in the side panel to disconnect that session.
+
 ## Start the backend
 
 The extension cannot answer online questions unless the backend is running:
@@ -59,14 +72,14 @@ Check the backend before opening the extension:
 curl http://127.0.0.1:8000/api/health
 ```
 
-The extension currently uses this backend URL:
+The extension defaults to this backend URL for local development:
 
 ```javascript
-const BACKEND_URL = 'http://127.0.0.1:8000';
+VITE_BACKEND_URL=http://127.0.0.1:8000
 ```
 
-To use a deployed backend, update `BACKEND_URL` in
-`src/App.jsx`, rebuild the extension, and reload the unpacked extension.
+To use a deployed backend, set `VITE_BACKEND_URL` in `.env.local`, rebuild the
+extension, and reload the unpacked extension.
 
 ## Use it with a CRM
 
