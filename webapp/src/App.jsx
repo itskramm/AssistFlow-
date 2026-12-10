@@ -14,7 +14,6 @@ import {
   getIdToken,
   onAuthStateChanged,
   sendEmailVerification,
-  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
@@ -423,6 +422,7 @@ function LoginScreen({ authNotice = '' }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [otpEmail, setOtpEmail] = useState('');
   const [otpInput, setOtpInput] = useState('');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
   const otpChallenge = useRef(null);
   const isSignUp = mode === 'signup';
   const isForgotPassword = mode === 'forgot';
@@ -446,8 +446,24 @@ function LoginScreen({ authNotice = '' }) {
       setNotice('');
       setIsSubmitting(true);
       try {
-        await sendPasswordResetEmail(auth, trimmedEmail, { url: window.location.origin });
-        setNotice('If an account exists for this email, a password reset link has been sent.');
+        const response = await fetch(`${BACKEND_URL}/api/auth/recovery/${recoveryEmail ? 'complete' : 'start'}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(recoveryEmail
+            ? { email: recoveryEmail, code: otpInput.trim() }
+            : { email: trimmedEmail }),
+        });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          throw new Error(detail.detail || 'Unable to complete password recovery.');
+        }
+        if (recoveryEmail) {
+          setMode('login'); setRecoveryEmail(''); setOtpInput('');
+          setNotice('If this account is eligible, a Firebase password reset link has been sent.');
+        } else {
+          setRecoveryEmail(trimmedEmail.toLowerCase());
+          setOtpInput('');
+          setNotice('If this account is eligible, a recovery code has been sent.');
+        }
       } catch (resetError) {
         setError(resetError.message);
       } finally {
@@ -616,6 +632,7 @@ function LoginScreen({ authNotice = '' }) {
     otpChallenge.current = null;
     setOtpEmail('');
     setOtpInput('');
+    setRecoveryEmail('');
   };
 
   const switchTo = nextMode => {
@@ -627,6 +644,7 @@ function LoginScreen({ authNotice = '' }) {
     otpChallenge.current = null;
     setOtpEmail('');
     setOtpInput('');
+    setRecoveryEmail('');
   };
 
   return (
@@ -641,7 +659,7 @@ function LoginScreen({ authNotice = '' }) {
           {isSignUp
             ? 'Complete every field to create a secure account.'
             : isForgotPassword
-              ? 'Enter your registered email to receive a secure reset link.'
+              ? recoveryEmail ? 'Enter the EmailJS code to receive a Firebase reset link.' : 'Enter your registered email to receive a recovery code.'
               : 'Sign in to access SmartOpsSupportHub.'}
         </p>
 
@@ -712,6 +730,7 @@ function LoginScreen({ authNotice = '' }) {
               id="login-email"
               type="email"
               value={email}
+              disabled={isForgotPassword && !!recoveryEmail}
               onChange={event => {
                 const nextEmail = event.target.value;
                 setEmail(nextEmail);
@@ -725,6 +744,30 @@ function LoginScreen({ authNotice = '' }) {
               placeholder="you@company.com"
               autoFocus={!isSignUp}
             />
+            {isForgotPassword && recoveryEmail && <>
+              <label htmlFor="recovery-otp">Recovery code</label>
+              <input id="recovery-otp" type="text" inputMode="numeric" autoComplete="one-time-code"
+                pattern="[0-9]{6}" maxLength="6" required autoFocus
+                value={otpInput} onChange={event => setOtpInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit code" />
+              <p className="login-field-hint">The code expires in 10 minutes.</p>
+              <button className="login-email-action" type="button" disabled={isSubmitting}
+                onClick={async () => {
+                  setError(''); setIsSubmitting(true);
+                  try {
+                    const response = await fetch(`${BACKEND_URL}/api/auth/recovery/start`, {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ email: recoveryEmail }),
+                    });
+                    if (!response.ok) {
+                      const detail = await response.json().catch(() => ({}));
+                      throw new Error(detail.detail || 'Unable to resend recovery code.');
+                    }
+                    setOtpInput(''); setNotice('If this account is eligible, a new code has been sent.');
+                  } catch (resetError) { setError(resetError.message); }
+                  finally { setIsSubmitting(false); }
+                }}>Resend recovery code</button>
+            </>}
             {!isForgotPassword && (
               <>
                 <PasswordField
@@ -796,7 +839,7 @@ function LoginScreen({ authNotice = '' }) {
             {error && <p className="login-error" role="alert">{error}</p>}
             {notice && <p className="login-notice" role="status">{notice}</p>}
             <button className="login-submit" type="submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Please wait…' : isSignUp ? (otpEmail ? 'Verify code & create account' : 'Send verification code') : isForgotPassword ? 'Send reset link' : 'Sign in'}
+              {isSubmitting ? 'Please wait…' : isSignUp ? (otpEmail ? 'Verify code & create account' : 'Send verification code') : isForgotPassword ? (recoveryEmail ? 'Verify code & send reset link' : 'Send recovery code') : 'Sign in'}
             </button>
             {!isSignUp && !isForgotPassword && (
               <>

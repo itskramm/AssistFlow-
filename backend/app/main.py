@@ -21,6 +21,7 @@ from app.api.routes.admin import router as admin_router
 from app.api.routes.otp import router as otp_router
 from app.api.routes.extension_pairing import router as extension_router
 from app.api.routes.announcements import router as announcements_router
+from app.api.routes.recovery import router as recovery_router
 from app.core.config import CORS_ALLOWED_ORIGINS, LOG_LEVEL
 from app.core.logging_config import setup_logging
 from app.services.chat_service import ChatService
@@ -58,3 +59,4 @@ app.include_router(admin_router)
 app.include_router(otp_router)
 app.include_router(extension_router)
 app.include_router(announcements_router)
+app.include_router(recovery_router)

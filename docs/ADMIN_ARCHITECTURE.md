@@ -45,12 +45,13 @@ Existing data remains in `users/{uid}`, with unbounded conversation and history 
 | `usage_metrics/{YYYY-MM-DD}` | Daily chat, source, latency, and feedback counters | Written by FastAPI after chat/feedback; no prompts or replies |
 | `announcements` | Draft and published messages for the chat view | Admin API writes with audit records; public API returns published records to signed-in users |
 | `feedback` | One rating per server-issued chat response | Server-only writes; administrator list omits prompts and replies |
-| `otp_challenges` | Hashed, expiring signup challenges | Server-only reads and writes |
+| `otp_challenges` | Hashed, expiring signup and password-recovery challenges with separate purpose keys | Server-only reads and writes |
+| `security_events` | Sensitive authentication events | Recovery code verification writes implemented; no client access |
 | `extension_pairings` | Hashed, single-use five-minute codes keyed by Firebase UID | Server-only reads and writes |
 
 `requests` counts authenticated `/api/chat` calls; `successful_ai` counts responses sourced from RAG or general Gemini guidance; `failed` counts requests that raised an unhandled chat-service error. Offline and fallback responses have separate source counters. Average latency divides the recorded latency sum by its sample count. Verified positive feedback rate divides `verified_positive_feedback` by the sum of verified positive and negative ratings in the selected UTC window. A signed, UID-bound token links each rating to one backend chat response and a Firestore create precondition prevents replay from increasing counters. This measures submitted ratings, not AI accuracy. Earlier unsigned feedback counters remain in Firestore but are excluded from this rate.
 
-All other requested collections (knowledge documents, versions, security events, system metrics/settings) are not added. Firestore's unmatched paths remain denied by default, including direct client access to announcements and feedback. The published-announcement query requires the composite index in `firestore.indexes.json`. No database reset or data migration is performed.
+All other requested collections (knowledge documents, versions, system metrics/settings) are not added. Firestore's unmatched paths remain denied by default, including direct client access to announcements, feedback, and security events. The published-announcement query requires the composite index in `firestore.indexes.json`. No database reset or data migration is performed.
 
 ## API
 
@@ -65,6 +66,8 @@ All other requested collections (knowledge documents, versions, security events,
 | `GET /api/announcements` | Verified active user or higher | Latest 20 published announcements |
 | `GET /api/admin/announcements` | Admin/superadmin | Paginated draft and published announcements |
 | `GET /api/admin/feedback` | Admin/superadmin | Paginated verified ratings, source, time and account UID; no conversation content |
+| `POST /api/auth/recovery/start` | Public | Start a purpose-bound EmailJS recovery code with per-email cooldown and daily limit; generic result for ineligible accounts |
+| `POST /api/auth/recovery/complete` | Public, valid recovery code | Consume code once and email a Firebase password reset link through EmailJS |
 | `POST /api/admin/announcements` | Admin/superadmin | Create a draft or publish an announcement; audited |
 | `PATCH /api/admin/announcements/{id}/status` | Admin/superadmin | Publish or unpublish an announcement; audited |
 | `POST /api/extension/pairings` | Verified active user | Issue a single-use pairing code for either Chrome extension |
@@ -77,7 +80,7 @@ The current user-list filter applies to one fetched page at a time. It is labele
 
 ## Authentication and EmailJS status
 
-Firebase email/password login, Firebase verification links, password reset, remember-me persistence and refreshed Firebase tokens are already in the web client. Public registrations are forced to the regular role. EmailJS signup codes are now generated and hashed by FastAPI, stored in `otp_challenges`, limited to five attempts with a 60-second resend cooldown and a 10-minute expiry. A verified challenge is bound to the new Firebase UID and marks the profile `otp_verified=true` using the Admin SDK. New profiles with incomplete OTP verification are denied by FastAPI. Backend password recovery OTP, administrator invitations, and a recovery path for an account stranded by failed OTP completion remain unimplemented.
+Firebase email/password login, Firebase verification links, remember-me persistence and refreshed Firebase tokens remain in the web client. Public registrations are forced to the regular role. EmailJS signup codes are generated and hashed by FastAPI, stored in `otp_challenges`, limited to five attempts with a 60-second resend cooldown and a 10-minute expiry. A verified challenge is bound to the new Firebase UID and marks the profile `otp_verified=true` using the Admin SDK. New profiles with incomplete OTP verification are denied by FastAPI. The login page now requests an EmailJS recovery code from FastAPI. A valid code is consumed once before FastAPI generates a Firebase reset link and sends it through EmailJS; neither the code nor the link is returned to the browser. Recovery codes allow five attempts, expire in ten minutes, and are limited to five sends per email per 24-hour window. Recovery is denied for disabled, unverified, suspended, or incomplete accounts. Administrator invitations and a recovery path for an account stranded by failed signup OTP completion remain unimplemented.
 
 ## Provisioning the first superadministrator
 
@@ -93,7 +96,7 @@ The script sets the Firebase `role=superadmin` claim, updates the server-managed
 
 ## Deployment configuration
 
-- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS` with custom-token signing capability; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY`, `EXTENSION_PAIRING_HMAC_KEY`, and `FEEDBACK_HMAC_KEY` (separate keys, at least 32 random characters each), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, and public `FIREBASE_WEB_API_KEY` on the backend. Without `FEEDBACK_HMAC_KEY`, chat still works but rating controls are unavailable.
+- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS` with custom-token signing capability; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY`, `EXTENSION_PAIRING_HMAC_KEY`, and `FEEDBACK_HMAC_KEY` (separate keys, at least 32 random characters each), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, `EMAILJS_PASSWORD_RESET_TEMPLATE_ID`, and public `FIREBASE_WEB_API_KEY` on the backend. `EMAILJS_RECOVERY_CODE_TEMPLATE_ID` may override the signup code template; that template must clearly identify the recovery purpose. The reset-link template must include `{{reset_link}}` and send it only to `{{to_email}}`. Set `EMAILJS_PRIVATE_KEY` on the backend if the EmailJS account requires it for REST sends. Without `FEEDBACK_HMAC_KEY`, chat still works but rating controls are unavailable.
 - Frontend: retain existing `VITE_FIREBASE_*` values and `VITE_BACKEND_URL`. Remove legacy `VITE_EMAILJS_*` settings after backend credentials are configured.
 - Primary extension: set the same public `VITE_FIREBASE_*` values plus `VITE_BACKEND_URL` and `VITE_WEBAPP_URL` before building. Legacy widget: update its backend URL and manifest host permissions for the intended deployment.
 - The primary extension build uses Vite 8 and needs Node.js 20.19+ or 22.12+. The local extension dependency audit reported zero advisories after the upgrade; no deployed extension was verified.
@@ -105,7 +108,7 @@ The script sets the Firebase `role=superadmin` claim, updates the server-managed
 
 ## Local verification
 
-The backend suite passed with 26 tests and one emulator-only skip. The skipped replay test passed separately against the Firestore emulator using `demo-assistflow`; it verified an atomic first rating and no additional count on replay. The web test suite passed three tests. Web and primary extension production builds passed. The direct admin-feedback API test denied a regular user; token tests covered tampering, expiration, and use by another UID. The primary extension now clears in-memory conversation state on sign-out or account change and ignores in-flight responses from the former session; Chrome runtime behavior remains unverified. These tests use mocks except for the specified Firestore emulator replay test. No live Firebase Authentication, EmailJS, Gemini, Chrome runtime, or deployed environment was tested.
+The password-recovery API tests use mocks for Firebase Auth and EmailJS; they cover cooldown, daily limits, wrong codes, replay, link delivery, and disabled or suspended accounts. An emulator test additionally verified one-time recovery code consumption. The recovery flow was not tested against live EmailJS/Firebase or in a browser. Earlier feedback and browser checks are described above. No live Firebase Authentication, EmailJS, Gemini, Chrome runtime, or deployed environment was tested.
 
 ## Rollback
 
@@ -113,4 +116,4 @@ Switch back to the branch that preceded `feat/admin-superadmin-management`. No d
 
 ## Remaining work before merge
 
-This is an authorization foundation and partial admin shell, not completion of the requested management suite. OTP completion recovery and abuse controls beyond per-email cooldown, backend recovery OTP/invitations, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, knowledge document lifecycle and Chroma indexing, detailed retrieval/generation latency and provider usage instrumentation, reports/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.
+This is an authorization foundation and partial admin shell, not completion of the requested management suite. Signup OTP completion recovery and abuse controls beyond per-email cooldown, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, knowledge document lifecycle and Chroma indexing, detailed retrieval/generation latency and provider usage instrumentation, reports/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.

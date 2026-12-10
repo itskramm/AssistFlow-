@@ -70,12 +70,13 @@ async def start(body: Challenge):
 
     await run_in_threadpool(reserve, transaction)
     try:
+        payload = {"service_id": service, "template_id": template, "user_id": public_key,
+                   "template_params": {"to_email": email, "email": email, "passcode": code,
+                                       "otp": code, "otp_code": code, "code": code}}
+        if os.getenv("EMAILJS_PRIVATE_KEY"):
+            payload["accessToken"] = os.environ["EMAILJS_PRIVATE_KEY"]
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post("https://api.emailjs.com/api/v1.0/email/send", json={
-                "service_id": service, "template_id": template, "user_id": public_key,
-                "template_params": {"to_email": email, "email": email, "passcode": code,
-                                    "otp": code, "otp_code": code, "code": code},
-            })
+            response = await client.post("https://api.emailjs.com/api/v1.0/email/send", json=payload)
         response.raise_for_status()
     except httpx.HTTPError as exc:
         await run_in_threadpool(ref.update, {"code_hash": "", "expires_at": now})
@@ -91,6 +92,11 @@ async def verify(body: Verification):
         raise HTTPException(status_code=422, detail="Enter the six-digit code")
     _, db = _firebase_clients()
     ref = db.collection("otp_challenges").document(_digest(key, email))
+    existing = await run_in_threadpool(ref.get)
+    if existing.exists:
+        old = existing.to_dict() or {}
+        if old.get("purpose") == "password_recovery":
+            raise HTTPException(status_code=400, detail="Code expired or unavailable")
     now = datetime.now(timezone.utc)
     from firebase_admin import firestore
 
