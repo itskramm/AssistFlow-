@@ -72,9 +72,10 @@ age of 18, an email-shaped username, and an 8–16
 character password containing uppercase, lowercase, a number, and a special
 character.
 
-Firebase sends verification and password-reset links. The current signup also
-uses a browser-generated EmailJS code; this code is not a trusted security
-control. FastAPI independently enforces Firebase's verified-email claim.
+Firebase sends verification and password-reset links. Signup EmailJS codes are
+generated and checked by FastAPI, then bound to the new Firebase account.
+FastAPI independently enforces Firebase's verified-email claim and completed
+OTP status. Configure EmailJS on the backend, not in browser variables.
 Administrative APIs require backend Application Default Credentials and
 Firebase ID-token validation. See
 [`docs/ADMIN_ARCHITECTURE.md`](../docs/ADMIN_ARCHITECTURE.md) for the current

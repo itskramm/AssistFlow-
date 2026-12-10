@@ -42,11 +42,11 @@ service cloud.firestore {
       allow create: if ownsUser(uid)
         && request.resource.data.keys().hasAll([
           'email', 'username', 'full_name', 'phone_number', 'birthday',
-          'address', 'access_type', 'role', 'avatar_url', 'created_at', 'updated_at'
+          'address', 'access_type', 'role', 'avatar_url', 'otp_verified', 'created_at', 'updated_at'
         ])
         && request.resource.data.keys().hasOnly([
           'email', 'username', 'full_name', 'phone_number', 'birthday',
-          'address', 'access_type', 'role', 'avatar_url', 'created_at', 'updated_at'
+          'address', 'access_type', 'role', 'avatar_url', 'otp_verified', 'created_at', 'updated_at'
         ])
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.username == request.auth.token.email
@@ -60,6 +60,7 @@ service cloud.firestore {
         && request.resource.data.address.size() > 0
         && validAccessType(request.resource.data.access_type)
         && request.resource.data.role == 'User'
+        && request.resource.data.otp_verified == false
         && (request.resource.data.avatar_url == null || request.resource.data.avatar_url is string)
         && request.resource.data.created_at == request.time
         && request.resource.data.updated_at == request.time;

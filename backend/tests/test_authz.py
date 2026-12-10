@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from app.api import auth as authz
+from app.api.routes.admin import RoleChange, set_role
 
 
 class FakeDoc:
@@ -71,3 +73,14 @@ def test_unverified_email_is_rejected(monkeypatch):
     with pytest.raises(HTTPException) as error:
         run_auth({"uid": "u1", "email_verified": False}, {"role": "User"}, ("user",), monkeypatch)
     assert error.value.status_code == 403
+
+
+def test_role_change_requires_recent_authentication_and_disallows_self():
+    with pytest.raises(HTTPException) as stale:
+        asyncio.run(set_role("other", RoleChange(role="admin"), request(),
+                             {"uid": "actor", "claims": {"auth_time": 0}}))
+    assert stale.value.status_code == 403
+    with pytest.raises(HTTPException) as self_change:
+        asyncio.run(set_role("actor", RoleChange(role="admin"), request(),
+                             {"uid": "actor", "claims": {"auth_time": time.time()}}))
+    assert self_change.value.status_code == 403

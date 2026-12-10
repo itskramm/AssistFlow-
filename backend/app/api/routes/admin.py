@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.auth import admin_only, superadmin_only, user_or_admin
+from app.api.auth import _firebase_clients, admin_only, superadmin_only, user_or_admin
 
 router = APIRouter(prefix="/api", tags=["authorization", "administration"])
 
@@ -79,6 +79,48 @@ async def set_user_status(uid: str, body: AccountStatus, request: Request,
         "metadata": {"status": body.status}})
     batch.commit()
     return {"uid": uid, "status": body.status}
+
+
+class RoleChange(BaseModel):
+    role: str = Field(pattern="^(user|admin)$")
+
+
+@router.patch("/superadmin/users/{uid}/role")
+async def set_role(uid: str, body: RoleChange, request: Request,
+                   identity: dict = Depends(superadmin_only)):
+    auth_time = identity["claims"].get("auth_time", 0)
+    if datetime.now(timezone.utc).timestamp() - auth_time > 300:
+        raise HTTPException(status_code=403, detail="Recent authentication required")
+    if uid == identity["uid"]:
+        raise HTTPException(status_code=403, detail="Cannot change your own role")
+    auth, db = _firebase_clients()
+    target = db.collection("users").document(uid)
+    profile = target.get()
+    if not profile.exists:
+        raise HTTPException(status_code=404, detail="Account not found")
+    data = profile.to_dict() or {}
+    if str(data.get("role", "User")).lower().replace(" ", "") == "superadmin":
+        raise HTTPException(status_code=403, detail="Superadministrator roles require offline provisioning")
+    if data.get("status", "active") != "active":
+        raise HTTPException(status_code=403, detail="Target account is not active")
+    firebase_user = auth.get_user(uid)
+    if firebase_user.disabled or not firebase_user.email_verified:
+        raise HTTPException(status_code=403, detail="Target account must be enabled and verified")
+    claims = dict(firebase_user.custom_claims or {})
+    claims["role"] = body.role
+    auth.set_custom_user_claims(uid, claims)
+    now = datetime.now(timezone.utc)
+    batch = db.batch()
+    batch.update(target, {"role": "Admin" if body.role == "admin" else "User", "updated_at": now})
+    batch.set(db.collection("audit_logs").document(), {
+        "actor_uid": identity["uid"], "actor_role": identity["role"],
+        "action": "account.role_changed", "target_uid": uid, "outcome": "success",
+        "request_id": getattr(request.state, "request_id", str(uuid4())), "timestamp": now,
+        "metadata": {"role": body.role},
+    })
+    batch.commit()
+    auth.revoke_refresh_tokens(uid)
+    return {"uid": uid, "role": body.role, "message": "Target must sign in again"}
 
 
 @router.get("/superadmin/health")

@@ -50,11 +50,20 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   }, [api, query]);
 
   useEffect(() => { if (section === 'Overview' || section === 'System Health') void loadOverview(); }, [section, loadOverview]);
-  useEffect(() => { if (section === 'Users' || section === 'Account Management') void loadUsers(); }, [section, loadUsers]);
+  useEffect(() => { if (['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section)) void loadUsers(); }, [section, loadUsers]);
 
   const changeStatus = async (uid, status) => {
+    if (!window.confirm(`${status === 'suspended' ? 'Suspend' : 'Reactivate'} this account?`)) return;
     try {
       await api(`/api/admin/users/${encodeURIComponent(uid)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      await loadUsers();
+    } catch (e) { setError(e.message); }
+  };
+
+  const changeRole = async (uid, role) => {
+    if (!window.confirm(`${role === 'admin' ? 'Appoint this account as an administrator' : 'Remove administrator access'}?`)) return;
+    try {
+      await api(`/api/superadmin/users/${encodeURIComponent(uid)}/role`, { method: 'PATCH', body: JSON.stringify({ role }) });
       await loadUsers();
     } catch (e) { setError(e.message); }
   };
@@ -92,18 +101,22 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <p className="admin-note">Counts reflect current Firestore user records. AI metrics require populated usage_metrics records; no estimate is shown.</p>
         </div>
       )}
-      {!loading && (section === 'Users' || section === 'Account Management') && <section className="admin-users">
+      {!loading && ['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) && <section className="admin-users">
         <form className="admin-search" onSubmit={e => { e.preventDefault(); void loadUsers(); }}>
           <label htmlFor="user-search">Search by name or email</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
           <button type="submit">Search</button>
         </form>
         {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>
           {users.map(user => <tr key={user.uid}><td>{user.full_name || user.email}<small>{user.email}</small></td><td>{user.role}</td><td>{user.status}</td>
-            <td>{user.role.toLowerCase().replaceAll(' ', '') === 'user' && <button onClick={() => changeStatus(user.uid, user.status === 'suspended' ? 'active' : 'suspended')}>{user.status === 'suspended' ? 'Reactivate' : 'Suspend'}</button>}</td></tr>)}
+            <td>{user.role.toLowerCase().replaceAll(' ', '') === 'user' && <button onClick={() => changeStatus(user.uid, user.status === 'suspended' ? 'active' : 'suspended')}>{user.status === 'suspended' ? 'Reactivate' : 'Suspend'}</button>}{' '}
+              {superAdmin && ['user', 'admin'].includes(user.role.toLowerCase().replaceAll(' ', '')) && user.status === 'active' &&
+                <button onClick={() => changeRole(user.uid, user.role.toLowerCase() === 'admin' ? 'user' : 'admin')}>
+                  {user.role.toLowerCase() === 'admin' ? 'Remove admin' : 'Make admin'}
+                </button>}</td></tr>)}
         </tbody></table></div> : !loading && <div className="admin-state">No matching accounts.</div>}
         {cursor && <button className="admin-next" onClick={() => loadUsers(cursor)}>Next page</button>}
       </section>}
-      {!loading && !['Overview', 'System Health', 'Users', 'Account Management'].includes(section) &&
+      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) &&
         <div className="admin-state">This module is not connected to a backend data source yet.</div>}
     </section>
   </main>;

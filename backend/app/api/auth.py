@@ -34,6 +34,8 @@ def require_roles(*roles):
         data = profile.to_dict() or {}
         if data.get("status", "active") != "active" or data.get("disabled") is True:
             raise HTTPException(status_code=403, detail="Account is suspended or disabled")
+        if data.get("otp_verified") is False:
+            raise HTTPException(status_code=403, detail="Registration verification is incomplete")
         profile_role = str(data.get("role", "User")).lower().replace(" ", "")
         role = {"user": "user", "admin": "admin", "superadmin": "superadmin"}.get(profile_role)
         token_role = claims.get("role")

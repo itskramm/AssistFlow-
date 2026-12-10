@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.middleware import RequestLoggingMiddleware
 from app.api.routes.chat import router as chat_router
 from app.api.routes.admin import router as admin_router
+from app.api.routes.otp import router as otp_router
 from app.core.config import LOG_LEVEL
 from app.core.logging_config import setup_logging
 from app.services.chat_service import ChatService
@@ -52,3 +53,4 @@ app.add_middleware(
 
 app.include_router(chat_router)
 app.include_router(admin_router)
+app.include_router(otp_router)

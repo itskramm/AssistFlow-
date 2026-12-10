@@ -24,7 +24,8 @@ flowchart LR
 | Read current identity | Yes | Yes | Yes |
 | Read account counts and search users | No | Yes | Yes |
 | Suspend/reactivate regular users | No | Yes | Yes |
-| Manage administrator roles, knowledge, AI settings, maintenance | No | No | Not implemented |
+| Promote/demote an existing verified administrator account | No | No | Yes, with recent authentication |
+| Manage knowledge, AI settings, maintenance | No | No | Not implemented |
 | Read system health endpoint | No | No | Yes |
 
 Signup never accepts a role. The backend does not treat a frontend role, `access_type`, URL, or hidden control as authority.
@@ -38,8 +39,9 @@ Existing data remains in `users/{uid}`, with unbounded conversation and history 
 | `users` | Existing profile and server-managed `role` / `status` | Active |
 | `audit_logs` | Server-recorded status changes and initial provisioning | Writes implemented; no client access |
 | `usage_metrics` | Optional aggregated AI metrics document | Read-only dashboard source; no producer yet |
+| `otp_challenges` | Hashed, expiring signup challenges | Server-only reads and writes |
 
-All other requested collections (knowledge documents, versions, feedback, security events, system metrics/settings, announcements, OTP challenges) are not added. Firestore's unmatched paths remain denied by default. No database reset or data migration is performed.
+All other requested collections (knowledge documents, versions, feedback, security events, system metrics/settings, announcements) are not added. Firestore's unmatched paths remain denied by default. No database reset or data migration is performed.
 
 ## API
 
@@ -49,6 +51,7 @@ All other requested collections (knowledge documents, versions, feedback, securi
 | `GET /api/admin/overview` | Admin/superadmin | Firestore user counts and any explicitly populated usage metrics |
 | `GET /api/admin/users` | Admin/superadmin | Bounded account list and search |
 | `PATCH /api/admin/users/{uid}/status` | Admin/superadmin | Suspend/reactivate regular users only; audit record written |
+| `PATCH /api/superadmin/users/{uid}/role` | Superadmin with authentication within five minutes | Promote/demote an existing active, verified account; revoke its refresh tokens and audit the change |
 | `GET /api/superadmin/health` | Superadmin | FastAPI and Firestore measured through successful request; other providers unverified |
 | Existing `/api/chat`, `/api/offline-query`, `/api/feedback` | Verified active user or higher | Existing chat/feedback features, now token-protected |
 
@@ -56,7 +59,7 @@ The frontend redirects the existing authenticated session to `/chat`, `/admin` o
 
 ## Authentication and EmailJS status
 
-Firebase email/password login, Firebase verification links, password reset, remember-me persistence and refreshed Firebase tokens are already in the web client. Public registrations are now forced to the regular role. Existing EmailJS signup OTP is still generated and verified in browser JavaScript and therefore is **not a trusted security control**; Firebase's verified-email claim is enforced by FastAPI. A server-issued EmailJS challenge, backend password recovery OTP and administrator invitation flow are not implemented. Do not describe browser OTP as secure server-side verification.
+Firebase email/password login, Firebase verification links, password reset, remember-me persistence and refreshed Firebase tokens are already in the web client. Public registrations are forced to the regular role. EmailJS signup codes are now generated and hashed by FastAPI, stored in `otp_challenges`, limited to five attempts with a 60-second resend cooldown and a 10-minute expiry. A verified challenge is bound to the new Firebase UID and marks the profile `otp_verified=true` using the Admin SDK. New profiles with incomplete OTP verification are denied by FastAPI. Backend password recovery OTP, administrator invitations, and a recovery path for an account stranded by failed OTP completion remain unimplemented.
 
 ## Provisioning the first superadministrator
 
@@ -72,8 +75,8 @@ The script sets the Firebase `role=superadmin` claim, updates the server-managed
 
 ## Deployment configuration
 
-- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS`; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration.
-- Frontend: retain existing `VITE_FIREBASE_*` values and `VITE_BACKEND_URL`.
+- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS`; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY` (at least 32 random characters), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, and `EMAILJS_PUBLIC_KEY` on the backend.
+- Frontend: retain existing `VITE_FIREBASE_*` values and `VITE_BACKEND_URL`. Remove legacy `VITE_EMAILJS_*` settings after backend credentials are configured.
 - Firebase: deploy existing `firestore.rules` and `firestore.indexes.json`; no new client-write rule is required for admin operations because they use server SDK and validate permissions in FastAPI.
 - Vercel/Render: configure production CORS to the actual web origins before production use (current FastAPI CORS remains wildcard).
 - No Firebase, Gemini, or EmailJS live integration was exercised in this environment.
@@ -84,4 +87,4 @@ Switch back to the branch that preceded `feat/admin-superadmin-management`. No d
 
 ## Remaining work before merge
 
-This is an authorization foundation and partial admin shell, not completion of the requested management suite. Secure backend EmailJS OTP/recovery/invitations, administrator invitation/role lifecycle APIs, final-superadmin protection, a shared-auth Chrome extension token bridge, knowledge document lifecycle and Chroma indexing, actual analytics instrumentation, reports/announcements/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, rate limiting/request-size enforcement, production CORS, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.
+This is an authorization foundation and partial admin shell, not completion of the requested management suite. OTP completion recovery and abuse controls beyond per-email cooldown, backend recovery OTP/invitations, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, a shared-auth Chrome extension token bridge, knowledge document lifecycle and Chroma indexing, actual analytics instrumentation, reports/announcements/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, production CORS, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.

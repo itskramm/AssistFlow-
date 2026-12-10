@@ -46,9 +46,6 @@ import {
 } from './firebaseClient.js';
 
 const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
-const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID;
-const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID;
-const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY;
 const FETCH_TIMEOUT_MS = 15000;
 const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;
@@ -151,28 +148,15 @@ function isValidEmail(value) {
 }
 
 async function sendSignupOtp(email) {
-  // shortcut: browser-side OTP is an extra signup check; Firebase email verification remains the security gate.
-  if (!EMAILJS_SERVICE_ID || !EMAILJS_TEMPLATE_ID || !EMAILJS_PUBLIC_KEY) {
-    throw new Error('Email verification is not configured. Contact support.');
-  }
-  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-  const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+  const response = await fetch(`${BACKEND_URL}/api/auth/otp/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      service_id: EMAILJS_SERVICE_ID,
-      template_id: EMAILJS_TEMPLATE_ID,
-      user_id: EMAILJS_PUBLIC_KEY,
-      template_params: { to_email: email, email, passcode: code, otp: code, otp_code: code, code },
-    }),
+    body: JSON.stringify({ email }),
   });
   if (!response.ok) {
-    const detail = (await response.text()).trim().slice(0, 240);
-    throw new Error(detail
-      ? `EmailJS error (${response.status}): ${detail}`
-      : `EmailJS error (${response.status}). Check the service and template configuration.`);
+    const detail = await response.json().catch(() => ({}));
+    throw new Error(detail.detail || 'Unable to send verification code.');
   }
-  return code;
 }
 
 function isValidFullName(value) {
@@ -522,8 +506,8 @@ function LoginScreen({ authNotice = '' }) {
         setNotice('');
         setIsSubmitting(true);
         try {
-          const code = await sendSignupOtp(trimmedEmail);
-          otpChallenge.current = { email: normalizedEmail, code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 };
+          await sendSignupOtp(trimmedEmail);
+          otpChallenge.current = { email: normalizedEmail };
           setOtpEmail(normalizedEmail);
           setOtpInput('');
           setNotice(`A verification code was sent to ${trimmedEmail}.`);
@@ -534,22 +518,19 @@ function LoginScreen({ authNotice = '' }) {
         }
         return;
       }
-      const challenge = otpChallenge.current;
-      if (Date.now() > challenge.expiresAt) {
-        otpChallenge.current = null;
-        setOtpEmail('');
-        setError('The code expired. Request a new verification code.');
-        return;
-      }
-      if (otpInput.trim() !== challenge.code) {
-        challenge.attempts += 1;
-        if (challenge.attempts >= 5) {
-          otpChallenge.current = null;
-          setOtpEmail('');
-          setError('Too many incorrect codes. Request a new verification code.');
-        } else {
-          setError('That verification code is incorrect. Try again.');
+      setIsSubmitting(true);
+      try {
+        const verification = await fetch(`${BACKEND_URL}/api/auth/otp/verify`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: normalizedEmail, code: otpInput.trim() }),
+        });
+        if (!verification.ok) {
+          const detail = await verification.json().catch(() => ({}));
+          throw new Error(detail.detail || 'Unable to verify code.');
         }
+      } catch (otpError) {
+        setError(otpError.message);
+        setIsSubmitting(false);
         return;
       }
       otpChallenge.current = null;
@@ -575,12 +556,18 @@ function LoginScreen({ authNotice = '' }) {
           address: address.trim(),
           access_type: 'User',
           role: 'User',
+          otp_verified: false,
           avatar_url: null,
           created_at: serverTimestamp(),
           updated_at: serverTimestamp(),
         });
         profileSaved = true;
         await sendEmailVerification(createdUser, { url: window.location.origin });
+        const registrationToken = await getIdToken(createdUser);
+        const completion = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
+          method: 'POST', headers: { Authorization: `Bearer ${registrationToken}` },
+        });
+        if (!completion.ok) throw new Error('Account created, but email code completion failed. Contact support.');
         setNotice('Account created. Check your email and click Firebase’s verification link, then sign in.');
         setPassword('');
         setConfirmPassword('');
@@ -588,7 +575,7 @@ function LoginScreen({ authNotice = '' }) {
         if (createdUser && !profileSaved) await deleteUser(createdUser).catch(() => {});
         const code = signUpError.code || '';
         setError(profileSaved
-          ? 'Your account was created, but we could not send the verification email. Try signing in to request another.'
+          ? signUpError.message
           : code === 'auth/email-already-in-use'
             ? 'Email already registered. Please use a different email address or reset your password.'
             : signUpError.message);
@@ -791,8 +778,8 @@ function LoginScreen({ authNotice = '' }) {
                     setError('');
                     setIsSubmitting(true);
                     try {
-                      const code = await sendSignupOtp(email.trim());
-                      otpChallenge.current = { email: email.trim().toLowerCase(), code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 };
+                      await sendSignupOtp(email.trim());
+                      otpChallenge.current = { email: email.trim().toLowerCase() };
                       setOtpInput('');
                       setNotice(`A new verification code was sent to ${email.trim()}.`);
                     } catch (otpError) {
@@ -1089,6 +1076,7 @@ export default function App() {
       if (!active) return;
       unsubscribe = onAuthStateChanged(auth, async nextUser => {
         if (!nextUser) {
+          initialAuthState = false;
           setSession(null);
           setAccountRole(null);
           setAuthLoading(false);
@@ -1112,6 +1100,15 @@ export default function App() {
             setAccountRole('user');
             setSession(nextUser);
             return;
+          }
+          if (response.status === 403) {
+            const detail = await response.clone().json().catch(() => ({}));
+            if (detail.detail === 'Registration verification is incomplete') {
+              const completed = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
+                method: 'POST', headers: { Authorization: `Bearer ${token}` },
+              });
+              if (completed.ok) response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+            }
           }
           if (!response.ok) {
             const authorizationError = new Error('Your account is not authorized to use AssistFlow.');
