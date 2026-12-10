@@ -225,7 +225,11 @@ async function getAssistantResponse(message) {
       signal: controller.signal
     });
 
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     return await response.json();
   } finally {
     clearTimeout(timeoutId);
@@ -256,6 +260,10 @@ async function sendMessage(message) {
     updateStatus(true);
   } catch (error) {
     typing.remove();
+    if (error.status === 401 || error.status === 403) {
+      addMessage('system', 'Online support requires account authentication in the extension. Use the AssistFlow web app for online support.');
+      return;
+    }
     const { answer, matched } = searchFaq(trimmed);
 
     isOffline = true;

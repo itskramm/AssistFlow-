@@ -73,6 +73,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     <aside className="admin-sidebar">
       <a className="admin-brand" href="/chat"><img src="/bubble-logo.png" alt="" /> AssistFlow</a>
       <p className="admin-role">{title}</p>
+      <a className="admin-chat-link" href="/chat">Open chatbot</a>
       <nav aria-label="Administration">
         {nav.map(item => <button key={item} className={section === item ? 'selected' : ''}
           onClick={() => setSection(item)}>{item}</button>)}
@@ -103,7 +104,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
       )}
       {!loading && ['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) && <section className="admin-users">
         <form className="admin-search" onSubmit={e => { e.preventDefault(); void loadUsers(); }}>
-          <label htmlFor="user-search">Search by name or email</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
+          <label htmlFor="user-search">Filter current page by name or email</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
           <button type="submit">Search</button>
         </form>
         {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>

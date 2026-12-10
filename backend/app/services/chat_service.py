@@ -413,8 +413,8 @@ class ChatService:
                 }
             except Exception as exc:
                 logger.warning(
-                    "RAG pipeline failed (%s: %s). Falling back to offline cache.",
-                    type(exc).__name__, exc,
+                    "RAG pipeline failed (%s). Falling back to offline cache.",
+                    type(exc).__name__,
                 )
                 # Fall through to offline cache below
 
@@ -542,7 +542,7 @@ class ChatService:
 
                 # Network errors: don't retry, fail fast to offline cache
                 if _is_network_error(exc):
-                    logger.warning("Network error during Gemini call — skipping retries: %s", exc)
+                    logger.warning("Network error during Gemini call — skipping retries: %s", type(exc).__name__)
                     break
 
                 is_retryable = any(
@@ -554,7 +554,7 @@ class ChatService:
                 wait = RETRY_BASE_S * (2 ** (attempt - 1))
                 logger.warning(
                     "Gemini call failed (attempt %d/%d): %s — retrying in %.1fs",
-                    attempt, MAX_RETRIES, exc, wait,
+                    attempt, MAX_RETRIES, type(exc).__name__, wait,
                 )
                 await asyncio.sleep(wait)
 
@@ -730,13 +730,12 @@ class ChatService:
                 or (best_score == 1 and any(keyword in _SCOPE_TERMS for keyword in keywords))
             ):
                 logger.info(
-                    "Offline cache hit (score=%d, keywords=%s) for query: %r",
-                    best_score, keywords[:5], query[:60],
+                    "Offline cache hit (score=%d)", best_score,
                 )
                 return best_answer
 
-            logger.info("Offline cache: no match found for query: %r", query[:60])
+            logger.info("Offline cache: no match found")
             return None
         except Exception as exc:
-            logger.error("Offline cache query failed: %s", exc)
+            logger.error("Offline cache query failed: %s", type(exc).__name__)
             return None

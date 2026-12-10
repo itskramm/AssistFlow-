@@ -77,10 +77,10 @@ def test_unverified_email_is_rejected(monkeypatch):
 
 def test_role_change_requires_recent_authentication_and_disallows_self():
     with pytest.raises(HTTPException) as stale:
-        asyncio.run(set_role("other", RoleChange(role="admin"), request(),
-                             {"uid": "actor", "claims": {"auth_time": 0}}))
+        set_role("other", RoleChange(role="admin"), request(),
+                 {"uid": "actor", "claims": {"auth_time": 0}})
     assert stale.value.status_code == 403
     with pytest.raises(HTTPException) as self_change:
-        asyncio.run(set_role("actor", RoleChange(role="admin"), request(),
-                             {"uid": "actor", "claims": {"auth_time": time.time()}}))
+        set_role("actor", RoleChange(role="admin"), request(),
+                 {"uid": "actor", "claims": {"auth_time": time.time()}})
     assert self_change.value.status_code == 403

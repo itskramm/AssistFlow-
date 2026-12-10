@@ -378,10 +378,13 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      }).finally(() => clearTimeout(timeoutId));
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const error = new Error(`HTTP ${res.status}`);
+        error.status = res.status;
+        throw error;
+      }
       const data = await res.json();
 
       // Successful response — ensure offline flag is clear
@@ -398,7 +401,15 @@ export default function App() {
       setStatus(data.source === 'rag' || data.source === 'scope' || data.source === 'general'
         ? 'Online'
         : 'Offline');
-    } catch {
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) {
+        setMessages((prev) => [...prev, {
+          id: Date.now() + 1, sender: 'assistant',
+          text: 'Online support requires account authentication in the extension. Use the AssistFlow web app for online support.',
+          feedback: null, source: 'fallback', userText: trimmed,
+        }]);
+        return;
+      }
       // ── Fetch failed — mark offline, serve FAQ instantly ───────────────
       isOffline.current = true;
       setStatus('Offline');

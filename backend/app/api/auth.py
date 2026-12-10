@@ -3,6 +3,7 @@
 from functools import lru_cache
 
 from fastapi import Depends, Header, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 
 @lru_cache(maxsize=1)
@@ -23,12 +24,12 @@ def require_roles(*roles):
             raise HTTPException(status_code=401, detail="Authentication required")
         auth, db = _firebase_clients()
         try:
-            claims = auth.verify_id_token(authorization[7:], check_revoked=True)
+            claims = await run_in_threadpool(auth.verify_id_token, authorization[7:], check_revoked=True)
         except Exception as exc:
             raise HTTPException(status_code=401, detail="Invalid or revoked ID token") from exc
         if claims.get("email_verified") is not True:
             raise HTTPException(status_code=403, detail="Verified email required")
-        profile = db.collection("users").document(claims["uid"]).get()
+        profile = await run_in_threadpool(lambda: db.collection("users").document(claims["uid"]).get())
         if not profile.exists:
             raise HTTPException(status_code=403, detail="Account is not authorized")
         data = profile.to_dict() or {}

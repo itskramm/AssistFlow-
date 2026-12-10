@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.api.auth import _firebase_clients
 
@@ -67,7 +68,7 @@ async def start(body: Challenge):
                      "nonce": nonce, "sent_at": now, "expires_at": now + timedelta(minutes=10),
                      "attempts": 0, "verified_at": None, "consumed": False})
 
-    reserve(transaction)
+    await run_in_threadpool(reserve, transaction)
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post("https://api.emailjs.com/api/v1.0/email/send", json={
@@ -77,7 +78,7 @@ async def start(body: Challenge):
             })
         response.raise_for_status()
     except httpx.HTTPError as exc:
-        ref.update({"code_hash": "", "expires_at": now})
+        await run_in_threadpool(ref.update, {"code_hash": "", "expires_at": now})
         raise HTTPException(status_code=502, detail="Unable to send verification code") from exc
     return {"status": "sent", "expires_in_seconds": 600}
 
@@ -109,7 +110,7 @@ async def verify(body: Verification):
         tx.update(ref, {"verified_at": now})
         return True
 
-    if not check(transaction):
+    if not await run_in_threadpool(check, transaction):
         raise HTTPException(status_code=400, detail="Incorrect verification code")
     return {"status": "verified"}
 
@@ -121,7 +122,7 @@ async def complete(authorization: str | None = Header(default=None)):
     key = _configuration()[0]
     auth, db = _firebase_clients()
     try:
-        claims = auth.verify_id_token(authorization[7:], check_revoked=True)
+        claims = await run_in_threadpool(auth.verify_id_token, authorization[7:], check_revoked=True)
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid ID token") from exc
     email = _email(claims.get("email", ""))
@@ -145,5 +146,5 @@ async def complete(authorization: str | None = Header(default=None)):
         tx.update(profile, {"otp_verified": True})
         tx.update(ref, {"consumed": True, "code_hash": ""})
 
-    bind(transaction)
+    await run_in_threadpool(bind, transaction)
     return {"status": "complete"}

@@ -49,13 +49,15 @@ All other requested collections (knowledge documents, versions, feedback, securi
 |---|---|---|
 | `GET /api/me` | Verified signed-in user | Current UID, server-derived role, basic profile fields |
 | `GET /api/admin/overview` | Admin/superadmin | Firestore user counts and any explicitly populated usage metrics |
-| `GET /api/admin/users` | Admin/superadmin | Bounded account list and search |
+| `GET /api/admin/users` | Admin/superadmin | Bounded account list and current-page filtering |
 | `PATCH /api/admin/users/{uid}/status` | Admin/superadmin | Suspend/reactivate regular users only; audit record written |
 | `PATCH /api/superadmin/users/{uid}/role` | Superadmin with authentication within five minutes | Promote/demote an existing active, verified account; revoke its refresh tokens and audit the change |
 | `GET /api/superadmin/health` | Superadmin | FastAPI and Firestore measured through successful request; other providers unverified |
 | Existing `/api/chat`, `/api/offline-query`, `/api/feedback` | Verified active user or higher | Existing chat/feedback features, now token-protected |
 
 The frontend redirects the existing authenticated session to `/chat`, `/admin` or `/superadmin` using `/api/me`. Backend checks remain authoritative. Vercel's Vite static deployment serves the app entry point; verify deep-link fallback in the target Vercel project. The two Chrome extension clients currently make chat/feedback calls without Firebase ID tokens, so their online API calls are denied by this change until a token bridge using the existing Firebase account is implemented. Local bundled FAQ fallback remains available.
+
+The current user-list filter applies to one fetched page at a time. It is labeled that way in the dashboard; a global indexed search is still needed for large account lists.
 
 ## Authentication and EmailJS status
 

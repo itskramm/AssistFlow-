@@ -12,14 +12,14 @@ router = APIRouter(prefix="/api", tags=["authorization", "administration"])
 
 
 @router.get("/me")
-async def me(identity: dict = Depends(user_or_admin)):
+def me(identity: dict = Depends(user_or_admin)):
     profile = identity["profile"]
     return {"uid": identity["uid"], "role": identity["role"], "email": profile.get("email"),
             "display_name": profile.get("full_name"), "permissions": [identity["role"]]}
 
 
 @router.get("/admin/overview")
-async def overview(request: Request, identity: dict = Depends(admin_only)):
+def overview(request: Request, identity: dict = Depends(admin_only)):
     db = request.state.firestore
     users = db.collection("users")
     total = users.count().get()[0][0].value
@@ -33,7 +33,7 @@ async def overview(request: Request, identity: dict = Depends(admin_only)):
 
 
 @router.get("/admin/users")
-async def list_users(request: Request, limit: int = 25, page_token: str | None = None,
+def list_users(request: Request, limit: int = 25, page_token: str | None = None,
                      q: str | None = None, identity: dict = Depends(admin_only)):
     if not 1 <= limit <= 100:
         raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
@@ -43,7 +43,8 @@ async def list_users(request: Request, limit: int = 25, page_token: str | None =
         cursor = db.collection("users").document(page_token).get()
         if cursor.exists:
             query = query.start_after(cursor)
-    docs = list(query.stream())
+    page = list(query.stream())
+    docs = page
     if q:
         needle = q.casefold()
         docs = [d for d in docs if needle in str((d.to_dict() or {}).get("email", "")).casefold()
@@ -51,7 +52,7 @@ async def list_users(request: Request, limit: int = 25, page_token: str | None =
     return {"items": [{"uid": d.id, "email": d.get("email"), "full_name": d.get("full_name"),
                        "role": d.get("role", "User"), "status": d.get("status", "active"),
                        "created_at": str(d.get("created_at", ""))} for d in docs],
-            "next_page_token": docs[-1].id if len(docs) == limit else None}
+            "next_page_token": page[-1].id if len(page) == limit else None}
 
 
 class AccountStatus(BaseModel):
@@ -59,7 +60,7 @@ class AccountStatus(BaseModel):
 
 
 @router.patch("/admin/users/{uid}/status")
-async def set_user_status(uid: str, body: AccountStatus, request: Request,
+def set_user_status(uid: str, body: AccountStatus, request: Request,
                           identity: dict = Depends(admin_only)):
     db = request.state.firestore
     ref = db.collection("users").document(uid)
@@ -86,10 +87,11 @@ class RoleChange(BaseModel):
 
 
 @router.patch("/superadmin/users/{uid}/role")
-async def set_role(uid: str, body: RoleChange, request: Request,
+def set_role(uid: str, body: RoleChange, request: Request,
                    identity: dict = Depends(superadmin_only)):
     auth_time = identity["claims"].get("auth_time", 0)
-    if datetime.now(timezone.utc).timestamp() - auth_time > 300:
+    authentication_age = datetime.now(timezone.utc).timestamp() - auth_time
+    if authentication_age > 300 or authentication_age < -60:
         raise HTTPException(status_code=403, detail="Recent authentication required")
     if uid == identity["uid"]:
         raise HTTPException(status_code=403, detail="Cannot change your own role")
@@ -124,7 +126,7 @@ async def set_role(uid: str, body: RoleChange, request: Request,
 
 
 @router.get("/superadmin/health")
-async def system_health(request: Request, identity: dict = Depends(superadmin_only)):
+def system_health(request: Request, identity: dict = Depends(superadmin_only)):
     services = {"fastapi": "operational", "firestore": "operational"}
     for key in ("firebase_auth", "gemini", "chromadb", "sqlite", "emailjs"):
         services[key] = "unverified"

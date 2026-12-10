@@ -1089,6 +1089,7 @@ export default function App() {
           initialAuthState = false;
           return;
         }
+        const restoringSession = initialAuthState;
         initialAuthState = false;
         try {
           const token = await getIdToken(nextUser, true);
@@ -1097,6 +1098,7 @@ export default function App() {
             response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
           } catch {
             // Keep signed-in users on local FAQ mode when the backend is offline.
+            if (!active || auth.currentUser?.uid !== nextUser.uid) return;
             setAccountRole('user');
             setSession(nextUser);
             return;
@@ -1116,20 +1118,23 @@ export default function App() {
             throw authorizationError;
           }
           const identity = await response.json();
+          if (!active || auth.currentUser?.uid !== nextUser.uid) return;
           const destination = identity.role === 'superadmin' ? '/superadmin'
             : identity.role === 'admin' ? '/admin' : '/chat';
           setAccountRole(identity.role);
           setSession(nextUser);
-          if (window.location.pathname !== destination &&
+          if (window.location.pathname !== destination && !(restoringSession && window.location.pathname === '/chat') &&
               (window.location.pathname === '/' || ['/admin', '/superadmin', '/chat'].includes(window.location.pathname))) {
             window.history.replaceState({}, '', destination);
           }
         } catch (authorizationError) {
           if (authorizationError.status >= 500) {
+            if (!active || auth.currentUser?.uid !== nextUser.uid) return;
             setAccountRole('user');
             setSession(nextUser);
             return;
           }
+          if (!active || auth.currentUser?.uid !== nextUser.uid) return;
           setAuthNotice(authorizationError.message || 'Unable to verify account permissions.');
           setAccountRole(null);
           setSession(null);
@@ -1785,7 +1790,7 @@ export default function App() {
 
   if (!session) return <LoginScreen authNotice={authNotice} />;
 
-  if (accountRole === 'admin' || accountRole === 'superadmin') {
+  if ((accountRole === 'admin' || accountRole === 'superadmin') && window.location.pathname !== '/chat') {
     const isSuperAdmin = accountRole === 'superadmin';
     if (window.location.pathname !== (isSuperAdmin ? '/superadmin' : '/admin')) {
       window.history.replaceState({}, '', isSuperAdmin ? '/superadmin' : '/admin');
