@@ -11,9 +11,12 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getIdToken, onAuthStateChanged, signInWithCustomToken, signOut } from 'firebase/auth';
 import { searchFaq, getTopicList } from './offlineFaq.js';
+import { auth, isConfigured } from './firebaseClient.js';
 
-const BACKEND_URL      = 'http://127.0.0.1:8000';
+const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:8000';
+const WEBAPP_URL       = import.meta.env.VITE_WEBAPP_URL || 'http://localhost:3000';
 const FETCH_TIMEOUT_MS = 5000;   // max wait before treating backend as unreachable
 const HEALTH_POLL_MS   = 30000;  // how often to re-probe when offline
 
@@ -183,7 +186,7 @@ function MessageBubble({ message, onFeedback, onRetry, onTopicSelect }) {
             )}
 
             {/* Thumbs up/down — not shown on error messages */}
-            {!isError && (
+            {!isError && message.feedbackToken && (
               <div className="feedback-row" aria-label="Rate this response">
                 <button
                   className={`feedback-btn ${message.feedback === 'up' ? 'active-up' : ''}`}
@@ -228,6 +231,12 @@ function SelectedTextBanner({ text, onUse, onDismiss }) {
 // ---------------------------------------------------------------------------
 
 export default function App() {
+  const [authUser, setAuthUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [pairCode, setPairCode] = useState('');
+  const [pairError, setPairError] = useState('');
+  const [feedbackError, setFeedbackError] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
   const [messages,     setMessages]     = useState([WELCOME_MESSAGE]);
   const [input,        setInput]        = useState('');
   const [status,       setStatus]       = useState('Online');
@@ -245,11 +254,67 @@ export default function App() {
 
   const chatEndRef = useRef(null);
   const inputRef   = useRef(null);
+  const activeUidRef = useRef(null);
+  const sessionVersionRef = useRef(0);
 
   // Connectivity ref — does NOT cause re-renders, used only in sendMessage logic.
   // true  = backend known unreachable, serve FAQ instantly
   // false = backend presumed reachable, attempt fetch
   const isOffline = useRef(false);
+
+  useEffect(() => {
+    if (!auth) { setAuthLoading(false); return undefined; }
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async user => {
+      if (!user) {
+        if (active) {
+          sessionVersionRef.current += 1;
+          activeUidRef.current = null;
+          setAuthUser(null); setAuthLoading(false);
+          setMessages([WELCOME_MESSAGE]); setInput(''); setSelectedText(''); setPageContext(null); setFeedbackError(''); setIsLoading(false);
+          isOffline.current = false; setStatus('Online');
+        }
+        return;
+      }
+      if (active && activeUidRef.current && activeUidRef.current !== user.uid) {
+        sessionVersionRef.current += 1;
+        setMessages([WELCOME_MESSAGE]); setInput(''); setSelectedText(''); setPageContext(null); setFeedbackError(''); setIsLoading(false);
+        setAuthUser(null); isOffline.current = false; setStatus('Online');
+      }
+      activeUidRef.current = user.uid;
+      try {
+        const token = await getIdToken(user, true);
+        let response;
+        try {
+          response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+        } catch {
+          if (active && auth.currentUser?.uid === user.uid) setAuthUser(user);
+          return;
+        }
+        if (!response.ok) throw new Error('Account authorization failed');
+        if (active && auth.currentUser?.uid === user.uid) setAuthUser(user);
+      } catch {
+        if (active && auth.currentUser?.uid === user.uid) await signOut(auth);
+      } finally { if (active) setAuthLoading(false); }
+    });
+    return () => { active = false; unsubscribe(); };
+  }, []);
+
+  const connectAccount = async event => {
+    event.preventDefault();
+    setPairBusy(true); setPairError('');
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/extension/redeem`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: pairCode.trim().toUpperCase() }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || 'Pairing failed.');
+      await signInWithCustomToken(auth, data.custom_token);
+      setPairCode('');
+    } catch (error) { setPairError(error.message); }
+    finally { setPairBusy(false); }
+  };
 
   // Apply / remove dark class on <html>
   useEffect(() => {
@@ -337,7 +402,8 @@ export default function App() {
   // ---------------------------------------------------------------------------
   const sendMessage = useCallback(async (text) => {
     const trimmed = (text || '').trim();
-    if (!trimmed || isLoading) return;
+    if (!trimmed || isLoading || !authUser) return;
+    const sessionVersion = sessionVersionRef.current;
 
     const userMsg = { id: Date.now(), sender: 'user', text: trimmed, feedback: null, source: null };
     setMessages((prev) => [...prev, userMsg]);
@@ -375,14 +441,18 @@ export default function App() {
 
       const res = await fetch(`${BACKEND_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await getIdToken(authUser)}` },
         body: JSON.stringify(body),
         signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+      }).finally(() => clearTimeout(timeoutId));
 
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const error = new Error(`HTTP ${res.status}`);
+        error.status = res.status;
+        throw error;
+      }
       const data = await res.json();
+      if (sessionVersion !== sessionVersionRef.current) return;
 
       // Successful response — ensure offline flag is clear
       isOffline.current = false;
@@ -391,6 +461,7 @@ export default function App() {
         sender:     'assistant',
         text:       data.reply || 'The system responded but returned no guidance.',
         feedback:   null,
+        feedbackToken: data.feedback_token || null,
         source:     data.source || 'rag',
         latency_ms: data.latency_ms,
         userText:   trimmed,
@@ -398,7 +469,16 @@ export default function App() {
       setStatus(data.source === 'rag' || data.source === 'scope' || data.source === 'general'
         ? 'Online'
         : 'Offline');
-    } catch {
+    } catch (error) {
+      if (sessionVersion !== sessionVersionRef.current) return;
+      if (error.status === 401 || error.status === 403) {
+        setMessages((prev) => [...prev, {
+          id: Date.now() + 1, sender: 'assistant',
+          text: 'Online support requires account authentication in the extension. Use the AssistFlow web app for online support.',
+          feedback: null, source: 'fallback', userText: trimmed,
+        }]);
+        return;
+      }
       // ── Fetch failed — mark offline, serve FAQ instantly ───────────────
       isOffline.current = true;
       setStatus('Offline');
@@ -413,9 +493,9 @@ export default function App() {
         userText: trimmed,
       }]);
     } finally {
-      setIsLoading(false);
+      if (sessionVersion === sessionVersionRef.current) setIsLoading(false);
     }
-  }, [isLoading, messages, pageContext]);
+  }, [authUser, isLoading, messages, pageContext]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -436,33 +516,42 @@ export default function App() {
   // Feedback
   // ---------------------------------------------------------------------------
   const handleFeedback = useCallback(async (messageId, rating) => {
-    setMessages((prev) =>
-      prev.map((m) => (m.id === messageId ? { ...m, feedback: rating } : m))
-    );
-
     const msg      = messages.find((m) => m.id === messageId);
-    const msgIndex = messages.findIndex((m) => m.id === messageId);
-    const userMsg  = messages.slice(0, msgIndex).reverse().find((m) => m.sender === 'user');
-    if (!msg) return;
+    if (!msg?.feedbackToken) return;
+    const sessionVersion = sessionVersionRef.current;
 
     try {
-      await fetch(`${BACKEND_URL}/api/feedback`, {
+      const response = await fetch(`${BACKEND_URL}/api/feedback`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: userMsg?.text || '',
-          reply:   msg.text,
-          rating:  rating === 'up' ? 1 : 2,
-        }),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await getIdToken(authUser)}` },
+        body: JSON.stringify({ feedback_token: msg.feedbackToken, rating: rating === 'up' ? 1 : 2 }),
       });
-    } catch {
-      // Best-effort — don't surface feedback errors to the agent
-    }
-  }, [messages]);
+      if (!response.ok) throw new Error(`Feedback request failed (${response.status})`);
+      const result = await response.json();
+      if (sessionVersion !== sessionVersionRef.current) return;
+      setMessages(prev => prev.map(message => message.id === messageId
+        ? { ...message, feedback: result.rating === 'thumbs_up' ? 'up' : 'down' } : message));
+      setFeedbackError('');
+    } catch { if (sessionVersion === sessionVersionRef.current) setFeedbackError('Unable to save feedback. Please try again.'); }
+  }, [authUser, messages]);
 
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
+  if (authLoading) return <main className="extension-pairing" role="status">Checking AssistFlow account…</main>;
+  if (!authUser) return <main className="extension-pairing">
+    <h1>Connect AssistFlow</h1>
+    <p>Sign in to the web app, open the account menu, and choose “Connect Chrome extension.”</p>
+    <a href={WEBAPP_URL} target="_blank" rel="noreferrer">Open AssistFlow web app</a>
+    {!isConfigured ? <p role="alert">Firebase is not configured for this extension build.</p> :
+      <form onSubmit={connectAccount}>
+        <label htmlFor="pair-code">Pairing code</label>
+        <input id="pair-code" value={pairCode} onChange={event => setPairCode(event.target.value.toUpperCase())}
+          maxLength={16} autoComplete="off" required pattern="[A-Z2-7]{16}" />
+        <button type="submit" disabled={pairBusy}>{pairBusy ? 'Connecting…' : 'Connect account'}</button>
+      </form>}
+    {pairError && <p role="alert">{pairError}</p>}
+  </main>;
   return (
     <div className="app-shell">
       <header className="topbar" role="banner">
@@ -478,6 +567,7 @@ export default function App() {
           )}
         </div>
         <div className="topbar-right">
+          <button className="dark-toggle" onClick={() => signOut(auth)} aria-label="Disconnect AssistFlow account" title="Disconnect account">Sign out</button>
           <button
             className="dark-toggle"
             onClick={() => setDarkMode(d => !d)}
@@ -491,6 +581,8 @@ export default function App() {
           </span>
         </div>
       </header>
+
+      {feedbackError && <p role="alert">{feedbackError}</p>}
 
       <SelectedTextBanner
         text={selectedText}

@@ -5,10 +5,18 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == uid;
     }
 
+    function activeAccount(uid) {
+      let path = /databases/$(database)/documents/users/$(uid);
+      return exists(path)
+        && (!('status' in get(path).data) || get(path).data.status == 'active')
+        && (!('disabled' in get(path).data) || get(path).data.disabled != true)
+        && (!('otp_verified' in get(path).data) || get(path).data.otp_verified == true);
+    }
+
     function verifiedOwner(uid) {
       return ownsUser(uid)
         && request.auth.token.email_verified == true
-        && exists(/databases/$(database)/documents/users/$(uid));
+        && activeAccount(uid);
     }
 
     function validAccessType(value) {
@@ -35,11 +43,11 @@ service cloud.firestore {
       allow create: if ownsUser(uid)
         && request.resource.data.keys().hasAll([
           'email', 'username', 'full_name', 'phone_number', 'birthday',
-          'address', 'access_type', 'role', 'avatar_url', 'created_at', 'updated_at'
+          'address', 'access_type', 'role', 'avatar_url', 'otp_verified', 'created_at', 'updated_at'
         ])
         && request.resource.data.keys().hasOnly([
           'email', 'username', 'full_name', 'phone_number', 'birthday',
-          'address', 'access_type', 'role', 'avatar_url', 'created_at', 'updated_at'
+          'address', 'access_type', 'role', 'avatar_url', 'otp_verified', 'created_at', 'updated_at'
         ])
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.username == request.auth.token.email
@@ -53,11 +61,12 @@ service cloud.firestore {
         && request.resource.data.address.size() > 0
         && validAccessType(request.resource.data.access_type)
         && request.resource.data.role == 'User'
+        && request.resource.data.otp_verified == false
         && (request.resource.data.avatar_url == null || request.resource.data.avatar_url is string)
         && request.resource.data.created_at == request.time
         && request.resource.data.updated_at == request.time;
 
-      allow get: if ownsUser(uid) && request.auth.token.email_verified == true;
+      allow get: if ownsUser(uid) && request.auth.token.email_verified == true && activeAccount(uid);
       allow list, delete: if false;
       allow update: if verifiedOwner(uid)
         && request.resource.data.diff(resource.data).affectedKeys()
@@ -94,7 +103,7 @@ service cloud.firestore {
             'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'created_at'
           ])
           && request.resource.data.keys().hasOnly([
-            'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'rating', 'created_at'
+            'conversation_id', 'prompt', 'response', 'source', 'latency_ms', 'channel', 'rating', 'feedback_token', 'created_at'
           ])
           && (request.resource.data.conversation_id == null
             || (request.resource.data.conversation_id is string
@@ -105,6 +114,9 @@ service cloud.firestore {
           && request.resource.data.source is string
           && (request.resource.data.latency_ms == null || request.resource.data.latency_ms is number)
           && request.resource.data.channel in ['main', 'sidebar']
+          && (!('feedback_token' in request.resource.data)
+            || (request.resource.data.feedback_token is string
+              && request.resource.data.feedback_token.size() <= 512))
           && (!('rating' in request.resource.data)
             || request.resource.data.rating == null
             || request.resource.data.rating in [1, 2])

@@ -14,7 +14,6 @@ import {
   getIdToken,
   onAuthStateChanged,
   sendEmailVerification,
-  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
@@ -35,6 +34,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { searchFaq, getTopicList } from './offlineFaq.js';
+import { isAuthenticationFailure } from './chatFailures.js';
+import AdminDashboard from './AdminDashboard.jsx';
 import {
   auth,
   db,
@@ -44,14 +45,12 @@ import {
 } from './firebaseClient.js';
 
 const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
-const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID;
-const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID;
-const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY;
 const FETCH_TIMEOUT_MS = 15000;
 const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;
 const INACTIVITY_TIMEOUT_MS = 60 * 1000;
 const MINIMUM_AGE = 18;
+const AUTH_FAILURE_REPLY = 'Your session could not be authorized. Sign in again or contact an administrator.';
 
 const ICON_PATHS = {
   key: 'M13 9a4 4 0 1 0-2 3.5L5 18H2v-3l7-7',
@@ -148,28 +147,15 @@ function isValidEmail(value) {
 }
 
 async function sendSignupOtp(email) {
-  // shortcut: browser-side OTP is an extra signup check; Firebase email verification remains the security gate.
-  if (!EMAILJS_SERVICE_ID || !EMAILJS_TEMPLATE_ID || !EMAILJS_PUBLIC_KEY) {
-    throw new Error('Email verification is not configured. Contact support.');
-  }
-  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-  const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+  const response = await fetch(`${BACKEND_URL}/api/auth/otp/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      service_id: EMAILJS_SERVICE_ID,
-      template_id: EMAILJS_TEMPLATE_ID,
-      user_id: EMAILJS_PUBLIC_KEY,
-      template_params: { to_email: email, email, passcode: code, otp: code, otp_code: code, code },
-    }),
+    body: JSON.stringify({ email }),
   });
   if (!response.ok) {
-    const detail = (await response.text()).trim().slice(0, 240);
-    throw new Error(detail
-      ? `EmailJS error (${response.status}): ${detail}`
-      : `EmailJS error (${response.status}). Check the service and template configuration.`);
+    const detail = await response.json().catch(() => ({}));
+    throw new Error(detail.detail || 'Unable to send verification code.');
   }
-  return code;
 }
 
 function isValidFullName(value) {
@@ -362,7 +348,7 @@ function MessageRow({ message, selected, onFeedback, onRetry, onTopicSelect }) {
             {isError && onRetry && (
               <button className="retry-btn" onClick={() => onRetry(message.userText)}><Icon name="retry" /> Retry</button>
             )}
-            {!isError && (
+            {!isError && message.feedbackToken && message.historyId && (
               <div className="feedback-row">
                 <button
                   className={`feedback-btn ${message.feedback === 'up' ? 'active-up' : ''}`}
@@ -428,7 +414,6 @@ function LoginScreen({ authNotice = '' }) {
   const [phone, setPhone] = useState('');
   const [birthday, setBirthday] = useState('');
   const [address, setAddress] = useState('');
-  const [accessType, setAccessType] = useState('User');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMePreference] = useState(true);
@@ -437,6 +422,7 @@ function LoginScreen({ authNotice = '' }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [otpEmail, setOtpEmail] = useState('');
   const [otpInput, setOtpInput] = useState('');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
   const otpChallenge = useRef(null);
   const isSignUp = mode === 'signup';
   const isForgotPassword = mode === 'forgot';
@@ -460,8 +446,24 @@ function LoginScreen({ authNotice = '' }) {
       setNotice('');
       setIsSubmitting(true);
       try {
-        await sendPasswordResetEmail(auth, trimmedEmail, { url: window.location.origin });
-        setNotice('If an account exists for this email, a password reset link has been sent.');
+        const response = await fetch(`${BACKEND_URL}/api/auth/recovery/${recoveryEmail ? 'complete' : 'start'}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(recoveryEmail
+            ? { email: recoveryEmail, code: otpInput.trim() }
+            : { email: trimmedEmail }),
+        });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          throw new Error(detail.detail || 'Unable to complete password recovery.');
+        }
+        if (recoveryEmail) {
+          setMode('login'); setRecoveryEmail(''); setOtpInput('');
+          setNotice('If this account is eligible, a Firebase password reset link has been sent.');
+        } else {
+          setRecoveryEmail(trimmedEmail.toLowerCase());
+          setOtpInput('');
+          setNotice('If this account is eligible, a recovery code has been sent.');
+        }
       } catch (resetError) {
         setError(resetError.message);
       } finally {
@@ -520,8 +522,8 @@ function LoginScreen({ authNotice = '' }) {
         setNotice('');
         setIsSubmitting(true);
         try {
-          const code = await sendSignupOtp(trimmedEmail);
-          otpChallenge.current = { email: normalizedEmail, code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 };
+          await sendSignupOtp(trimmedEmail);
+          otpChallenge.current = { email: normalizedEmail };
           setOtpEmail(normalizedEmail);
           setOtpInput('');
           setNotice(`A verification code was sent to ${trimmedEmail}.`);
@@ -532,22 +534,19 @@ function LoginScreen({ authNotice = '' }) {
         }
         return;
       }
-      const challenge = otpChallenge.current;
-      if (Date.now() > challenge.expiresAt) {
-        otpChallenge.current = null;
-        setOtpEmail('');
-        setError('The code expired. Request a new verification code.');
-        return;
-      }
-      if (otpInput.trim() !== challenge.code) {
-        challenge.attempts += 1;
-        if (challenge.attempts >= 5) {
-          otpChallenge.current = null;
-          setOtpEmail('');
-          setError('Too many incorrect codes. Request a new verification code.');
-        } else {
-          setError('That verification code is incorrect. Try again.');
+      setIsSubmitting(true);
+      try {
+        const verification = await fetch(`${BACKEND_URL}/api/auth/otp/verify`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: normalizedEmail, code: otpInput.trim() }),
+        });
+        if (!verification.ok) {
+          const detail = await verification.json().catch(() => ({}));
+          throw new Error(detail.detail || 'Unable to verify code.');
         }
+      } catch (otpError) {
+        setError(otpError.message);
+        setIsSubmitting(false);
         return;
       }
       otpChallenge.current = null;
@@ -571,14 +570,20 @@ function LoginScreen({ authNotice = '' }) {
           phone_number: phone.trim(),
           birthday: Timestamp.fromDate(new Date(`${birthday}T00:00:00.000Z`)),
           address: address.trim(),
-          access_type: accessType,
+          access_type: 'User',
           role: 'User',
+          otp_verified: false,
           avatar_url: null,
           created_at: serverTimestamp(),
           updated_at: serverTimestamp(),
         });
         profileSaved = true;
         await sendEmailVerification(createdUser, { url: window.location.origin });
+        const registrationToken = await getIdToken(createdUser);
+        const completion = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
+          method: 'POST', headers: { Authorization: `Bearer ${registrationToken}` },
+        });
+        if (!completion.ok) throw new Error('Account created, but email code completion failed. Contact support.');
         setNotice('Account created. Check your email and click Firebase’s verification link, then sign in.');
         setPassword('');
         setConfirmPassword('');
@@ -586,7 +591,7 @@ function LoginScreen({ authNotice = '' }) {
         if (createdUser && !profileSaved) await deleteUser(createdUser).catch(() => {});
         const code = signUpError.code || '';
         setError(profileSaved
-          ? 'Your account was created, but we could not send the verification email. Try signing in to request another.'
+          ? signUpError.message
           : code === 'auth/email-already-in-use'
             ? 'Email already registered. Please use a different email address or reset your password.'
             : signUpError.message);
@@ -627,6 +632,7 @@ function LoginScreen({ authNotice = '' }) {
     otpChallenge.current = null;
     setOtpEmail('');
     setOtpInput('');
+    setRecoveryEmail('');
   };
 
   const switchTo = nextMode => {
@@ -638,6 +644,7 @@ function LoginScreen({ authNotice = '' }) {
     otpChallenge.current = null;
     setOtpEmail('');
     setOtpInput('');
+    setRecoveryEmail('');
   };
 
   return (
@@ -652,7 +659,7 @@ function LoginScreen({ authNotice = '' }) {
           {isSignUp
             ? 'Complete every field to create a secure account.'
             : isForgotPassword
-              ? 'Enter your registered email to receive a secure reset link.'
+              ? recoveryEmail ? 'Enter the EmailJS code to receive a Firebase reset link.' : 'Enter your registered email to receive a recovery code.'
               : 'Sign in to access SmartOpsSupportHub.'}
         </p>
 
@@ -716,16 +723,6 @@ function LoginScreen({ authNotice = '' }) {
                   placeholder="Your address"
                   rows="3"
                 />
-                <label htmlFor="login-access-type">Access type</label>
-                <select
-                  id="login-access-type"
-                  value={accessType}
-                  onChange={event => setAccessType(event.target.value)}
-                >
-                  <option value="Super Admin">Super Admin</option>
-                  <option value="Admin">Admin</option>
-                  <option value="User">User</option>
-                </select>
               </>
             )}
             <label htmlFor="login-email">{isSignUp ? 'Username / email address' : 'Username / email address'}</label>
@@ -733,6 +730,7 @@ function LoginScreen({ authNotice = '' }) {
               id="login-email"
               type="email"
               value={email}
+              disabled={isForgotPassword && !!recoveryEmail}
               onChange={event => {
                 const nextEmail = event.target.value;
                 setEmail(nextEmail);
@@ -746,6 +744,30 @@ function LoginScreen({ authNotice = '' }) {
               placeholder="you@company.com"
               autoFocus={!isSignUp}
             />
+            {isForgotPassword && recoveryEmail && <>
+              <label htmlFor="recovery-otp">Recovery code</label>
+              <input id="recovery-otp" type="text" inputMode="numeric" autoComplete="one-time-code"
+                pattern="[0-9]{6}" maxLength="6" required autoFocus
+                value={otpInput} onChange={event => setOtpInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="6-digit code" />
+              <p className="login-field-hint">The code expires in 10 minutes.</p>
+              <button className="login-email-action" type="button" disabled={isSubmitting}
+                onClick={async () => {
+                  setError(''); setIsSubmitting(true);
+                  try {
+                    const response = await fetch(`${BACKEND_URL}/api/auth/recovery/start`, {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ email: recoveryEmail }),
+                    });
+                    if (!response.ok) {
+                      const detail = await response.json().catch(() => ({}));
+                      throw new Error(detail.detail || 'Unable to resend recovery code.');
+                    }
+                    setOtpInput(''); setNotice('If this account is eligible, a new code has been sent.');
+                  } catch (resetError) { setError(resetError.message); }
+                  finally { setIsSubmitting(false); }
+                }}>Resend recovery code</button>
+            </>}
             {!isForgotPassword && (
               <>
                 <PasswordField
@@ -799,8 +821,8 @@ function LoginScreen({ authNotice = '' }) {
                     setError('');
                     setIsSubmitting(true);
                     try {
-                      const code = await sendSignupOtp(email.trim());
-                      otpChallenge.current = { email: email.trim().toLowerCase(), code, expiresAt: Date.now() + 10 * 60 * 1000, attempts: 0 };
+                      await sendSignupOtp(email.trim());
+                      otpChallenge.current = { email: email.trim().toLowerCase() };
                       setOtpInput('');
                       setNotice(`A new verification code was sent to ${email.trim()}.`);
                     } catch (otpError) {
@@ -817,7 +839,7 @@ function LoginScreen({ authNotice = '' }) {
             {error && <p className="login-error" role="alert">{error}</p>}
             {notice && <p className="login-notice" role="status">{notice}</p>}
             <button className="login-submit" type="submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Please wait…' : isSignUp ? (otpEmail ? 'Verify code & create account' : 'Send verification code') : isForgotPassword ? 'Send reset link' : 'Sign in'}
+              {isSubmitting ? 'Please wait…' : isSignUp ? (otpEmail ? 'Verify code & create account' : 'Send verification code') : isForgotPassword ? (recoveryEmail ? 'Verify code & send reset link' : 'Send recovery code') : 'Sign in'}
             </button>
             {!isSignUp && !isForgotPassword && (
               <>
@@ -932,7 +954,10 @@ function PasswordResetScreen({ onComplete }) {
   );
 }
 
-function AccountMenu({ profile, email, onLogout, onResetPassword }) {
+function AccountMenu({ profile, email, onLogout, onResetPassword, onPairExtension }) {
+  const [pairingCode, setPairingCode] = useState('');
+  const [pairingError, setPairingError] = useState('');
+  const [pairingBusy, setPairingBusy] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const displayName = profile?.full_name || email?.split('@')[0] || 'Account';
   const initials = displayName
@@ -983,6 +1008,20 @@ function AccountMenu({ profile, email, onLogout, onResetPassword }) {
           <button className="account-reset" type="button" onClick={onResetPassword} role="menuitem">
             Reset password
           </button>
+          <button className="account-reset" type="button" role="menuitem" disabled={pairingBusy}
+            onClick={async () => {
+              setPairingBusy(true);
+              setPairingError('');
+              try {
+                const result = await onPairExtension();
+                setPairingCode(result.code);
+              } catch (error) { setPairingError(error.message); }
+              finally { setPairingBusy(false); }
+            }}>
+            Connect Chrome extension
+          </button>
+          {pairingCode && <p role="status">Enter this code in the extension within five minutes: <strong>{pairingCode}</strong></p>}
+          {pairingError && <p role="alert">{pairingError}</p>}
           <button className="account-signout" type="button" onClick={onLogout} role="menuitem">
             Sign out
           </button>
@@ -1051,6 +1090,9 @@ export default function App() {
   const [passwordResetMode, setPasswordResetMode] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
   const [profile, setProfile] = useState(null);
+  const [feedbackError, setFeedbackError] = useState('');
+  const [announcements, setAnnouncements] = useState([]);
+  const [accountRole, setAccountRole] = useState(null);
   const [messages,   setMessages]   = useState([]);
   const [sideMessages, setSideMessages] = useState([]);
   const [sideInput,  setSideInput]  = useState('');
@@ -1079,6 +1121,7 @@ export default function App() {
   const isOffline   = useRef(false);
   const chatRequestVersion = useRef(0);
   const historyLoadVersion = useRef(0);
+  const pendingConversationRef = useRef(null);
 
   useEffect(() => {
     if (!auth || !db) {
@@ -1093,7 +1136,14 @@ export default function App() {
       await setRememberMe(getRememberMe());
 
       if (!active) return;
-      unsubscribe = onAuthStateChanged(auth, nextUser => {
+      unsubscribe = onAuthStateChanged(auth, async nextUser => {
+        if (!nextUser) {
+          initialAuthState = false;
+          setSession(null);
+          setAccountRole(null);
+          setAuthLoading(false);
+          return;
+        }
         if (nextUser && !nextUser.emailVerified) {
           setSession(null);
           setAuthLoading(false);
@@ -1101,9 +1151,59 @@ export default function App() {
           initialAuthState = false;
           return;
         }
+        const restoringSession = initialAuthState;
         initialAuthState = false;
-        setSession(nextUser);
-        setAuthLoading(false);
+        try {
+          const token = await getIdToken(nextUser, true);
+          let response;
+          try {
+            response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+          } catch {
+            // Keep signed-in users on local FAQ mode when the backend is offline.
+            if (!active || auth.currentUser?.uid !== nextUser.uid) return;
+            setAccountRole('user');
+            setSession(nextUser);
+            return;
+          }
+          if (response.status === 403) {
+            const detail = await response.clone().json().catch(() => ({}));
+            if (detail.detail === 'Registration verification is incomplete') {
+              const completed = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
+                method: 'POST', headers: { Authorization: `Bearer ${token}` },
+              });
+              if (completed.ok) response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+            }
+          }
+          if (!response.ok) {
+            const authorizationError = new Error('Your account is not authorized to use AssistFlow.');
+            authorizationError.status = response.status;
+            throw authorizationError;
+          }
+          const identity = await response.json();
+          if (!active || auth.currentUser?.uid !== nextUser.uid) return;
+          const destination = identity.role === 'superadmin' ? '/superadmin'
+            : identity.role === 'admin' ? '/admin' : '/chat';
+          setAccountRole(identity.role);
+          setSession(nextUser);
+          if (window.location.pathname !== destination && !(restoringSession && window.location.pathname === '/chat') &&
+              (window.location.pathname === '/' || ['/admin', '/superadmin', '/chat'].includes(window.location.pathname))) {
+            window.history.replaceState({}, '', destination);
+          }
+        } catch (authorizationError) {
+          if (authorizationError.status >= 500) {
+            if (!active || auth.currentUser?.uid !== nextUser.uid) return;
+            setAccountRole('user');
+            setSession(nextUser);
+            return;
+          }
+          if (!active || auth.currentUser?.uid !== nextUser.uid) return;
+          setAuthNotice(authorizationError.message || 'Unable to verify account permissions.');
+          setAccountRole(null);
+          setSession(null);
+          await signOut(auth).catch(() => {});
+        } finally {
+          setAuthLoading(false);
+        }
       });
     };
 
@@ -1178,6 +1278,7 @@ export default function App() {
           latency_ms: row.latency_ms,
           userText: row.prompt,
           historyId: row.id,
+          feedbackToken: row.feedback_token || null,
           createdAt: row.created_at,
         },
       ]))
@@ -1285,6 +1386,7 @@ export default function App() {
     response,
     source,
     latencyMs,
+    feedbackToken = null,
     channel = 'main',
     conversationId = null,
   }) => {
@@ -1297,6 +1399,7 @@ export default function App() {
         response,
         source,
         latency_ms: latencyMs ?? null,
+        ...(feedbackToken ? { feedback_token: feedbackToken } : {}),
         channel,
         created_at: serverTimestamp(),
       });
@@ -1321,7 +1424,7 @@ export default function App() {
     }
   }, [session]);
 
-  const createConversation = useCallback(async (title) => {
+  const createConversation = useCallback(async (title, requestVersion) => {
     if (!db || !session?.uid) return null;
 
     const now = new Date().toISOString();
@@ -1338,6 +1441,8 @@ export default function App() {
       return null;
     }
 
+    if (requestVersion !== chatRequestVersion.current) return null;
+
     const data = {
       id: conversationRef.id,
       title: title.slice(0, 80),
@@ -1351,15 +1456,70 @@ export default function App() {
     return data.id;
   }, [session]);
 
-  const ensureConversation = useCallback(async (title) => (
-    activeConversationId || createConversation(title)
-  ), [activeConversationId, createConversation]);
+  const ensureConversation = useCallback((title, requestVersion = chatRequestVersion.current) => {
+    if (activeConversationId) return Promise.resolve(activeConversationId);
+
+    const pending = pendingConversationRef.current;
+    if (pending?.requestVersion === requestVersion) return pending.promise;
+
+    const promise = createConversation(title, requestVersion);
+    pendingConversationRef.current = { requestVersion, promise };
+    const clearPending = () => {
+      if (pendingConversationRef.current?.promise === promise) {
+        pendingConversationRef.current = null;
+      }
+    };
+    void promise.then(clearPending, clearPending);
+    return promise;
+  }, [activeConversationId, createConversation]);
+
+  const persistPromptHistoryInBackground = useCallback(({
+    prompt,
+    response,
+    source,
+    latencyMs,
+    feedbackToken = null,
+    channel = 'main',
+    conversationId = null,
+    conversationPromise = null,
+    requestVersion = chatRequestVersion.current,
+    messageId,
+    updateMessages,
+  }) => {
+    const persist = async () => {
+      const resolvedConversationId = conversationPromise
+        ? await conversationPromise
+        : conversationId;
+      if (requestVersion !== chatRequestVersion.current) return;
+
+      const history = await savePromptHistory({
+        prompt,
+        response,
+        source,
+        latencyMs,
+        feedbackToken,
+        channel,
+        conversationId: resolvedConversationId,
+      });
+      if (!history || requestVersion !== chatRequestVersion.current) return;
+
+      updateMessages(previous => previous.map(message => (
+        message.id === messageId
+          ? { ...message, historyId: history.id, createdAt: history.created_at }
+          : message
+      )));
+    };
+
+    void persist().catch(error => console.error('Unable to save prompt history:', error));
+  }, [savePromptHistory]);
 
   const handleLogout = useCallback(async () => {
     historyLoadVersion.current += 1;
     chatRequestVersion.current += 1;
+    pendingConversationRef.current = null;
     if (auth) await signOut(auth);
     setMessages([]);
+    setFeedbackError('');
     setSideMessages([]);
     setChatMode(false);
     setSidebarOpen(false);
@@ -1371,6 +1531,26 @@ export default function App() {
   const authHeaders = useCallback(() => (
     session ? getIdToken(session).then(token => ({ Authorization: `Bearer ${token}` })) : Promise.resolve({})
   ), [session]);
+
+  useEffect(() => {
+    if (!session) { setAnnouncements([]); return; }
+    let active = true;
+    authHeaders().then(headers => fetch(`${BACKEND_URL}/api/announcements`, { headers }))
+      .then(response => response.ok ? response.json() : Promise.reject(new Error('Announcements unavailable')))
+      .then(data => { if (active) setAnnouncements(data.items || []); })
+      .catch(() => { if (active) setAnnouncements([]); });
+    return () => { active = false; };
+  }, [session, authHeaders]);
+
+  const createExtensionPairing = useCallback(async () => {
+    const token = await getIdToken(session, true);
+    const response = await fetch(`${BACKEND_URL}/api/extension/pairings`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || 'Unable to create pairing code.');
+    return body;
+  }, [session]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -1418,8 +1598,10 @@ export default function App() {
 
     const conversation = getConversationTurns(messages);
     const requestVersion = chatRequestVersion.current;
-    const conversationId = await ensureConversation(trimmed);
-    if (requestVersion !== chatRequestVersion.current) return;
+    const conversationPromise = ensureConversation(trimmed, requestVersion).catch(error => {
+      console.error('Unable to create conversation:', error);
+      return null;
+    });
 
     // Switch to chat view on first message
     if (!chatMode) setChatMode(true);
@@ -1436,101 +1618,109 @@ export default function App() {
     if (isOffline.current) {
       const { answer, matched } = searchFaq(trimmed);
       if (requestVersion !== chatRequestVersion.current) return;
+      const assistantMessageId = Date.now() + 1;
       setMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', feedback: null,
         source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
-        conversationId,
+        conversationPromise,
+        requestVersion,
+        messageId: assistantMessageId,
+        updateMessages: setMessages,
       });
-      if (history) {
-        setMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
       setIsLoading(false);
       return;
     }
 
     // Online path
     try {
+      const headers = await authHeaders();
       const ctrl = new AbortController();
       const tid  = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-      const res  = await fetch(`${BACKEND_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
-        body: JSON.stringify({ message: trimmed, conversation }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      let res;
+      try {
+        res = await fetch(`${BACKEND_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ message: trimmed, conversation }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(tid);
+      }
+      if (!res.ok) {
+        const error = new Error(`HTTP ${res.status}`);
+        error.status = res.status;
+        throw error;
+      }
       const data = await res.json();
       if (requestVersion !== chatRequestVersion.current) return;
       isOffline.current = false;
+      const assistantMessageId = Date.now() + 1;
       setMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: data.reply || 'The system responded but returned no guidance.',
         feedback: null, source: data.source || 'rag',
+        feedbackToken: data.feedback_token || null,
         latency_ms: data.latency_ms, userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: data.reply || 'The system responded but returned no guidance.',
         source: data.source || 'rag',
         latencyMs: data.latency_ms,
-        conversationId,
+        feedbackToken: data.feedback_token || null,
+        conversationPromise,
+        requestVersion,
+        messageId: assistantMessageId,
+        updateMessages: setMessages,
       });
-      if (history) {
-        setMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
       setStatus(data.source === 'rag' || data.source === 'scope' || data.source === 'general' || data.source === 'help'
         ? 'Online'
         : 'Offline');
-    } catch {
+    } catch (error) {
+      if (requestVersion !== chatRequestVersion.current) return;
+      if (isAuthenticationFailure(error)) {
+        setMessages(prev => [...prev, {
+          id: Date.now() + 1,
+          sender: 'assistant',
+          text: AUTH_FAILURE_REPLY,
+          feedback: null,
+          source: null,
+          userText: trimmed,
+        }]);
+        return;
+      }
+
       isOffline.current = true;
       setStatus('Offline');
       const { answer, matched } = searchFaq(trimmed);
-      if (requestVersion !== chatRequestVersion.current) return;
+      const assistantMessageId = Date.now() + 1;
       setMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', feedback: null,
         source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
-        conversationId,
+        conversationPromise,
+        requestVersion,
+        messageId: assistantMessageId,
+        updateMessages: setMessages,
       });
-      if (history) {
-        setMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
     } finally {
       setIsLoading(false);
     }
-  }, [chatMode, ensureConversation, isLoading, messages, savePromptHistory]);
+  }, [authHeaders, chatMode, ensureConversation, isLoading, messages, persistPromptHistoryInBackground]);
 
   const handleSubmit      = e => { e.preventDefault(); sendMessage(input); };
   const handleRetry       = useCallback(t => { if (t) sendMessage(t); }, [sendMessage]);
@@ -1549,113 +1739,118 @@ export default function App() {
 
     if (isOffline.current) {
       const { answer, matched } = searchFaq(trimmed);
+      const assistantMessageId = Date.now() + 1;
       setSideMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
         channel: 'sidebar',
+        messageId: assistantMessageId,
+        updateMessages: setSideMessages,
       });
-      if (history) {
-        setSideMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
       setSideLoading(false);
       return;
     }
 
     try {
+      const headers = await authHeaders();
       const ctrl = new AbortController();
       const tid  = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-      const res  = await fetch(`${BACKEND_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
-        body: JSON.stringify({ message: trimmed, conversation }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      let res;
+      try {
+        res = await fetch(`${BACKEND_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ message: trimmed, conversation }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(tid);
+      }
+      if (!res.ok) {
+        const error = new Error(`HTTP ${res.status}`);
+        error.status = res.status;
+        throw error;
+      }
       const data = await res.json();
+      const assistantMessageId = Date.now() + 1;
       setSideMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: data.reply || 'No guidance returned.',
         source: data.source || 'rag', userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: data.reply || 'No guidance returned.',
         source: data.source || 'rag',
         latencyMs: data.latency_ms,
         channel: 'sidebar',
+        messageId: assistantMessageId,
+        updateMessages: setSideMessages,
       });
-      if (history) {
-        setSideMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
+    } catch (error) {
+      if (isAuthenticationFailure(error)) {
+        setSideMessages(prev => [...prev, {
+          id: Date.now() + 1,
+          sender: 'assistant',
+          text: AUTH_FAILURE_REPLY,
+          source: null,
+          userText: trimmed,
+        }]);
+        return;
       }
-    } catch {
+
       const { answer, matched } = searchFaq(trimmed);
+      const assistantMessageId = Date.now() + 1;
       setSideMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
         channel: 'sidebar',
+        messageId: assistantMessageId,
+        updateMessages: setSideMessages,
       });
-      if (history) {
-        setSideMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
     } finally {
       setSideLoading(false);
     }
-  }, [savePromptHistory, sideLoading, sideMessages]);
+  }, [authHeaders, persistPromptHistoryInBackground, sideLoading, sideMessages]);
 
   const handleFeedback = useCallback(async (messageId, rating) => {
-    setMessages(prev => prev.map(m => m.id === messageId ? { ...m, feedback: rating } : m));
     const msg  = messages.find(m => m.id === messageId);
-    const idx  = messages.findIndex(m => m.id === messageId);
-    const user = messages.slice(0, idx).reverse().find(m => m.sender === 'user');
-    if (!msg) return;
+    if (!msg?.feedbackToken) return;
     try {
-      if (db && msg.historyId && session?.uid) {
-        await updateDoc(doc(db, 'users', session.uid, 'history', msg.historyId), {
-          rating: rating === 'up' ? 1 : 2,
-        });
-      }
-      await fetch(`${BACKEND_URL}/api/feedback`, {
+      const response = await fetch(`${BACKEND_URL}/api/feedback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...await authHeaders() },
-        body: JSON.stringify({ message: user?.text || '', reply: msg.text, rating: rating === 'up' ? 1 : 2 }),
+        body: JSON.stringify({ feedback_token: msg.feedbackToken, rating: rating === 'up' ? 1 : 2 }),
       });
-    } catch { /**/ }
+      if (!response.ok) throw new Error(`Feedback request failed (${response.status})`);
+      const result = await response.json();
+      const recordedRating = result.rating === 'thumbs_up' ? 'up' : 'down';
+      setMessages(prev => prev.map(m => m.id === messageId ? { ...m, feedback: recordedRating } : m));
+      setFeedbackError('');
+      if (db && msg.historyId && session?.uid) {
+        await updateDoc(doc(db, 'users', session.uid, 'history', msg.historyId), {
+          rating: recordedRating === 'up' ? 1 : 2,
+        }).catch(error => console.error('Unable to update local feedback history:', error));
+      }
+    } catch { setFeedbackError('Unable to save feedback. Please try again.'); }
   }, [authHeaders, messages, session]);
 
   // ── New chat ──
   const newChat = () => {
     chatRequestVersion.current += 1;
+    pendingConversationRef.current = null;
     setMessages([]);
     setChatMode(false);
     setActiveConversationId(null);
@@ -1686,6 +1881,18 @@ export default function App() {
   }
 
   if (!session) return <LoginScreen authNotice={authNotice} />;
+
+  if ((accountRole === 'admin' || accountRole === 'superadmin') && window.location.pathname !== '/chat') {
+    const isSuperAdmin = accountRole === 'superadmin';
+    if (window.location.pathname !== (isSuperAdmin ? '/superadmin' : '/admin')) {
+      window.history.replaceState({}, '', isSuperAdmin ? '/superadmin' : '/admin');
+    }
+    return <AdminDashboard superAdmin={isSuperAdmin} session={session} onLogout={handleLogout} />;
+  }
+
+  if (window.location.pathname === '/admin' || window.location.pathname === '/superadmin') {
+    window.history.replaceState({}, '', '/chat');
+  }
 
   return (
     <div className="app-shell">
@@ -1788,12 +1995,22 @@ export default function App() {
             profile={profile}
             email={session.email}
             onLogout={handleLogout}
+            onPairExtension={createExtensionPairing}
             onResetPassword={() => {
               setPasswordResetMode(true);
             }}
           />
         </div>
       </header>
+
+      {feedbackError && <div className="feedback-error" role="alert">{feedbackError}</div>}
+
+      {announcements.length > 0 && <section className="announcement-banner" aria-label="Announcements">
+        <strong>{announcements[0].title}</strong><span>{announcements[0].body}</span>
+        {announcements.length > 1 && <details><summary>View all {announcements.length} announcements</summary>
+          <ul>{announcements.map(item => <li key={item.id}><strong>{item.title}</strong><p>{item.body}</p></li>)}</ul>
+        </details>}
+      </section>}
 
       {/* ── Main ── */}
       <div className="workspace-shell">

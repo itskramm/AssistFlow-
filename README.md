@@ -88,7 +88,7 @@ variables.
 #### Prerequisites
 
 - Python 3.11 or newer
-- Node.js 18 or newer and npm
+- Node.js 18 or newer and npm (Node.js 20.19+ or 22.12+ for the optional Chrome side panel build)
 - A Google Gemini API key
 - A Firebase project for login and saved conversation history
 - Google Chrome 114 or newer if the extension is needed

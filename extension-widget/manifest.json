@@ -9,7 +9,9 @@
     "sidePanel"
   ],
   "host_permissions": [
-    "https://assistflow-backend-ctbq.onrender.com/*"
+    "https://assistflow-backend-ctbq.onrender.com/*",
+    "https://identitytoolkit.googleapis.com/*",
+    "https://securetoken.googleapis.com/*"
   ],
   "content_scripts": [
     {
