@@ -38,18 +38,13 @@ export default defineConfig({
         await build({
           configFile: false,
           build: {
-            outDir: resolve(__dirname, 'dist'),
+            outDir: resolve(import.meta.dirname, 'dist'),
             emptyOutDir: false, // don't wipe the main build
             lib: {
-              entry: resolve(__dirname, 'src/content.js'),
+              entry: resolve(import.meta.dirname, 'src/content.js'),
               name: 'AssistFlowContent',
               fileName: () => 'content.js',
               formats: ['iife'],
-            },
-            rollupOptions: {
-              output: {
-                inlineDynamicImports: true,
-              },
             },
           },
           logLevel: 'warn',
@@ -57,14 +52,14 @@ export default defineConfig({
 
         // Copy debug.html and debug.js into dist/ so they're accessible as extension pages
         try {
-          mkdirSync(resolve(__dirname, 'dist'), { recursive: true });
+          mkdirSync(resolve(import.meta.dirname, 'dist'), { recursive: true });
           copyFileSync(
-            resolve(__dirname, 'debug.html'),
-            resolve(__dirname, 'dist/debug.html')
+            resolve(import.meta.dirname, 'debug.html'),
+            resolve(import.meta.dirname, 'dist/debug.html')
           );
           copyFileSync(
-            resolve(__dirname, 'debug.js'),
-            resolve(__dirname, 'dist/debug.js')
+            resolve(import.meta.dirname, 'debug.js'),
+            resolve(import.meta.dirname, 'dist/debug.js')
           );
         } catch {
           // debug files are optional — silently skip if missing
@@ -81,10 +76,10 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
 
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         // Side panel HTML entry point
-        sidepanel: resolve(__dirname, 'index.html'),
+        sidepanel: resolve(import.meta.dirname, 'index.html'),
       },
       output: {
         format: 'es',

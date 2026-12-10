@@ -8,6 +8,9 @@ chrome.action.onClicked.addListener((tab) => {
 
 // Optional: Set side panel behavior
 chrome.runtime.onInstalled.addListener(() => {
+  if (chrome.storage.local.setAccessLevel) {
+    chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  }
   chrome.sidePanel.setOptions({
     enabled: true
   });

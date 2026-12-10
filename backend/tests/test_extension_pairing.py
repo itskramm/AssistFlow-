@@ -83,7 +83,15 @@ def test_pairing_is_single_use_and_bound_to_existing_uid(monkeypatch):
     assert len(issued["code"]) == 16
     assert stored["code_hash"] != issued["code"]
     redeemed = asyncio.run(pairing.redeem_pairing(pairing.PairCode(code=issued["code"])))
-    assert redeemed == {"custom_token": "firebase-custom-token"}
+    assert redeemed["custom_token"] == "firebase-custom-token"
     with pytest.raises(HTTPException) as replay:
         asyncio.run(pairing.redeem_pairing(pairing.PairCode(code=issued["code"])))
     assert replay.value.status_code == 400
+
+
+def test_widget_requires_firebase_web_key_before_consuming_code(monkeypatch):
+    monkeypatch.setenv("EXTENSION_PAIRING_HMAC_KEY", "k" * 40)
+    monkeypatch.delenv("FIREBASE_WEB_API_KEY", raising=False)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(pairing.redeem_pairing(pairing.PairCode(code="A" * 16, client="widget")))
+    assert error.value.status_code == 503

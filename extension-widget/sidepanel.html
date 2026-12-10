@@ -54,6 +54,14 @@
     }
 
     button, input { font: inherit; }
+    [hidden] { display: none !important; }
+    .pairing-panel { min-height: 100%; padding: 28px 20px; background: var(--bg); }
+    .pairing-panel h1 { font-size: 1.35rem; margin: 0 0 14px; }
+    .pairing-panel p { line-height: 1.5; color: var(--muted); }
+    .pairing-panel form { display: grid; gap: 10px; margin-top: 24px; }
+    .pairing-panel input { width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text); text-transform: uppercase; letter-spacing: .1em; }
+    .pairing-panel button { padding: 12px; border: 0; border-radius: 8px; background: var(--accent); color: white; cursor: pointer; }
+    .pairing-panel [role="alert"] { color: var(--error-text); }
     button { color: inherit; }
 
     ::-webkit-scrollbar { width: 6px; }
@@ -369,7 +377,17 @@
   </style>
 </head>
 <body>
-  <div class="app-shell">
+  <main class="pairing-panel" id="pairingPanel">
+    <h1>Connect AssistFlow</h1>
+    <p>Sign in to the AssistFlow web app. In the account menu, choose “Connect Chrome extension,” then enter the code here within five minutes.</p>
+    <form id="pairingForm">
+      <label for="pairingCode">Pairing code</label>
+      <input id="pairingCode" type="text" maxlength="16" pattern="[A-Z2-7]{16}" autocomplete="off" required>
+      <button id="pairingButton" type="submit">Connect account</button>
+    </form>
+    <p id="pairingError" role="alert" hidden></p>
+  </main>
+  <div class="app-shell" id="appShell" hidden>
     <header class="sidebar-header">
       <div class="header-left">
         <img class="header-logo" src="icons/icon48.png" alt="SmartOpsSupportHub">
@@ -379,6 +397,7 @@
         </div>
       </div>
       <div class="header-actions">
+        <button class="icon-btn" id="signOutButton" type="button" title="Disconnect account" aria-label="Disconnect account">⇥</button>
         <button class="icon-btn" id="newChatButton" type="button" title="New chat" aria-label="New chat">✎</button>
         <button class="icon-btn" id="themeButton" type="button" title="Toggle dark mode" aria-label="Toggle dark mode">☾</button>
       </div>

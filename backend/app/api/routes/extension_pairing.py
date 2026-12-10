@@ -6,6 +6,7 @@ import hmac
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ def _code_hash(code):
 
 class PairCode(BaseModel):
     code: str = Field(min_length=16, max_length=16, pattern=r"^[A-Z2-7]{16}$")
+    client: Literal["primary", "widget"] = "primary"
 
 
 @router.post("/pairings")
@@ -57,6 +59,8 @@ async def create_pairing(request: Request, identity: dict = Depends(user_or_admi
 
 @router.post("/redeem")
 async def redeem_pairing(body: PairCode):
+    if body.client == "widget" and not os.getenv("FIREBASE_WEB_API_KEY"):
+        raise HTTPException(status_code=503, detail="Widget Firebase configuration is not available")
     digest = _code_hash(body.code)
     auth, db = _firebase_clients()
     from firebase_admin import firestore
@@ -90,4 +94,4 @@ async def redeem_pairing(body: PairCode):
         return auth.create_custom_token(uid).decode()
 
     token = await run_in_threadpool(redeem)
-    return {"custom_token": token}
+    return {"custom_token": token, "firebase_api_key": os.getenv("FIREBASE_WEB_API_KEY")}

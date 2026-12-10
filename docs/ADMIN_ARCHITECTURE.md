@@ -56,11 +56,11 @@ All other requested collections (knowledge documents, versions, feedback, securi
 | `PATCH /api/admin/users/{uid}/status` | Admin/superadmin | Suspend/reactivate regular users only; audit record written |
 | `PATCH /api/superadmin/users/{uid}/role` | Superadmin with authentication within five minutes | Promote/demote an existing active, verified account; revoke its refresh tokens and audit the change |
 | `GET /api/superadmin/health` | Superadmin | FastAPI and Firestore measured through successful request; other providers unverified |
-| `POST /api/extension/pairings` | Verified active user | Issue a single-use pairing code for the primary Chrome side panel |
-| `POST /api/extension/redeem` | Pairing code | Consume the code and return a Firebase custom sign-in token for the same UID |
+| `POST /api/extension/pairings` | Verified active user | Issue a single-use pairing code for either Chrome extension |
+| `POST /api/extension/redeem` | Pairing code | Consume the code and return a Firebase custom sign-in token for the same UID; the legacy widget also receives the public Firebase web API key |
 | Existing `/api/chat`, `/api/offline-query`, `/api/feedback` | Verified active user or higher | Existing chat/feedback features, now token-protected |
 
-The frontend redirects the existing authenticated session to `/chat`, `/admin` or `/superadmin` using `/api/me`. Backend checks remain authoritative. Vercel's Vite static deployment serves the app entry point; verify deep-link fallback in the target Vercel project. The primary Chrome side panel can pair to that same account with a five-minute code, sign in to Firebase with a server-issued custom token, and send refreshed ID tokens on chat and feedback requests. The older `extension-widget/` client still lacks authentication and its online calls are denied. Local bundled FAQ fallback remains available.
+The frontend redirects the existing authenticated session to `/chat`, `/admin` or `/superadmin` using `/api/me`. Backend checks remain authoritative. Vercel's Vite static deployment serves the app entry point; verify deep-link fallback in the target Vercel project. Both Chrome clients can pair to that same account with a five-minute code and send refreshed Firebase ID tokens on chat requests. The primary side panel uses the Firebase SDK; the older widget uses Firebase's token exchange and refresh REST endpoints. Local bundled FAQ fallback remains available after connection.
 
 The current user-list filter applies to one fetched page at a time. It is labeled that way in the dashboard; a global indexed search is still needed for large account lists.
 
@@ -82,9 +82,10 @@ The script sets the Firebase `role=superadmin` claim, updates the server-managed
 
 ## Deployment configuration
 
-- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS` with custom-token signing capability; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY` and `EXTENSION_PAIRING_HMAC_KEY` (separate keys, at least 32 random characters each), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, and `EMAILJS_PUBLIC_KEY` on the backend.
+- Backend: install `backend/requirements.txt`; configure Firebase Admin Application Default Credentials or `GOOGLE_APPLICATION_CREDENTIALS` with custom-token signing capability; set the Firebase project context; retain existing Gemini/Chroma/SQLite configuration. Set `OTP_HMAC_KEY` and `EXTENSION_PAIRING_HMAC_KEY` (separate keys, at least 32 random characters each), `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, and public `FIREBASE_WEB_API_KEY` on the backend.
 - Frontend: retain existing `VITE_FIREBASE_*` values and `VITE_BACKEND_URL`. Remove legacy `VITE_EMAILJS_*` settings after backend credentials are configured.
-- Primary extension: set the same public `VITE_FIREBASE_*` values plus `VITE_BACKEND_URL` and `VITE_WEBAPP_URL` before building. The legacy widget still needs a comparable account connection.
+- Primary extension: set the same public `VITE_FIREBASE_*` values plus `VITE_BACKEND_URL` and `VITE_WEBAPP_URL` before building. Legacy widget: update its backend URL and manifest host permissions for the intended deployment.
+- The primary extension build uses Vite 8 and needs Node.js 20.19+ or 22.12+. The local extension dependency audit reported zero advisories after the upgrade; no deployed extension was verified.
 - Firebase: deploy existing `firestore.rules` and `firestore.indexes.json`; no new client-write rule is required for admin operations because they use server SDK and validate permissions in FastAPI.
 - Vercel/Render: configure production CORS to the actual web origins before production use (current FastAPI CORS remains wildcard).
 - No Firebase, Gemini, or EmailJS live integration was exercised in this environment.
@@ -96,4 +97,4 @@ Switch back to the branch that preceded `feat/admin-superadmin-management`. No d
 
 ## Remaining work before merge
 
-This is an authorization foundation and partial admin shell, not completion of the requested management suite. OTP completion recovery and abuse controls beyond per-email cooldown, backend recovery OTP/invitations, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, a login bridge for the legacy widget, knowledge document lifecycle and Chroma indexing, detailed retrieval/generation latency and provider usage instrumentation, reports/announcements/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, production CORS, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.
+This is an authorization foundation and partial admin shell, not completion of the requested management suite. OTP completion recovery and abuse controls beyond per-email cooldown, backend recovery OTP/invitations, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, knowledge document lifecycle and Chroma indexing, detailed retrieval/generation latency and provider usage instrumentation, reports/announcements/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, production CORS, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.

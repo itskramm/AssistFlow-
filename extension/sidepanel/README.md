@@ -10,7 +10,7 @@ does not require Chrome extension installation.
 ## What you need
 
 - Google Chrome 114 or newer
-- Node.js 18 or newer and npm
+- Node.js 20.19+ or 22.12+ and npm (required by Vite 8)
 - The AssistFlow backend running at `http://127.0.0.1:8000`
 - A built extension loaded as an unpacked extension
 

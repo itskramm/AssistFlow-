@@ -39,11 +39,17 @@ Save them to the `icons/` folder.
 
 ## How to Use
 
-1. On a normal website, click the SmartOpsSupportHub button in the bottom-right corner.
-2. The embedded chat panel opens without leaving the page.
-3. **Start chatting!** Ask questions about workplace procedures, troubleshooting, etc.
-4. For Chrome's persistent native panel, click the extension icon in the toolbar.
-5. Use the close button or press Escape to close the page panel.
+1. Sign in through the AssistFlow web app. In its account menu, choose **Connect Chrome extension**.
+2. Open the widget from the page button or Chrome side panel and enter the single-use code within five minutes.
+3. Ask questions about workplace procedures and troubleshooting.
+4. Use the side panel's disconnect button to sign out of the widget.
+
+The backend requires `FIREBASE_WEB_API_KEY` to exchange the pairing token for a
+Firebase ID token. This is the project's public Firebase web API key. The
+widget stores its Firebase refresh token in Chrome extension storage and
+refreshes the ID token before protected requests. The background script limits
+storage access to trusted extension contexts where supported. The backend must
+be configured at the URL in `sidepanel.js` and permitted in `manifest.json`.
 
 ## What is Chrome Side Panel?
 
