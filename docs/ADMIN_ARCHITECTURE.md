@@ -13,6 +13,7 @@ flowchart LR
   API -->|user role| Chat[Existing Gemini + Chroma RAG / offline cache]
   API -->|admin role| Admin[Admin dashboard and account controls]
   API -->|superadmin role| Super[Superadmin dashboard and measured health]
+  API -->|published messages| Announcements[(Firestore announcements)]
   Chat --> DB
 ```
 
@@ -24,6 +25,8 @@ flowchart LR
 | Read current identity | Yes | Yes | Yes |
 | Read account counts and search users | No | Yes | Yes |
 | Suspend/reactivate regular users | No | Yes | Yes |
+| View published announcements | Yes | Yes | Yes |
+| Create, publish, and unpublish announcements | No | Yes | Yes |
 | Promote/demote an existing verified administrator account | No | No | Yes, with recent authentication |
 | Manage knowledge, AI settings, maintenance | No | No | Not implemented |
 | Read system health endpoint | No | No | Yes |
