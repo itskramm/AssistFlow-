@@ -1,6 +1,6 @@
 """Authenticated administrative read and account-control endpoints."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -19,17 +19,29 @@ def me(identity: dict = Depends(user_or_admin)):
 
 
 @router.get("/admin/overview")
-def overview(request: Request, identity: dict = Depends(admin_only)):
+def overview(request: Request, days: int = 30, identity: dict = Depends(admin_only)):
+    if not 1 <= days <= 90:
+        raise HTTPException(status_code=422, detail="days must be between 1 and 90")
     db = request.state.firestore
     users = db.collection("users")
-    total = users.count().get()[0][0].value
+    account_total = users.count().get()[0][0].value
     suspended = users.where("status", "==", "suspended").count().get()[0][0].value
-    metrics = db.collection("usage_metrics").document("current").get()
-    data = metrics.to_dict() if metrics.exists else {}
-    return {"accounts": {"total": total, "suspended": suspended},
-            "ai": data.get("ai", {}), "window": data.get("window"),
-            "unavailable": [name for name in ("verified_users", "active_users", "ai_requests", "response_latency", "feedback_rate")
-                            if name not in data]}
+    today = datetime.now(timezone.utc).date()
+    dates = [(today - timedelta(days=offset)).isoformat() for offset in range(days - 1, -1, -1)]
+    snapshots = list(db.get_all([db.collection("usage_metrics").document(day) for day in dates]))
+    rows = {snap.id: snap.to_dict() for snap in snapshots if snap.exists}
+    count_metric = lambda field: sum((row or {}).get(field, 0) for row in rows.values())
+    feedback_total = count_metric("positive_feedback") + count_metric("negative_feedback")
+    latency_count = count_metric("latency_count")
+    ai = ({"requests": count_metric("requests"), "successful": count_metric("successful_ai"),
+           "failed": count_metric("failed"),
+           "positive_feedback_rate": round(100 * count_metric("positive_feedback") / feedback_total, 1) if feedback_total else None,
+           "average_latency_ms": round(count_metric("latency_sum_ms") / latency_count, 1) if latency_count else None}
+          if rows else {})
+    return {"accounts": {"total": account_total, "suspended": suspended},
+            "ai": ai, "window": {"start": dates[0], "end": dates[-1], "days": days},
+            "requests_by_day": [{"date": day, "requests": (rows.get(day) or {}).get("requests", 0)} for day in dates],
+            "unavailable": ["verified_users", "active_users"]}
 
 
 @router.get("/admin/users")

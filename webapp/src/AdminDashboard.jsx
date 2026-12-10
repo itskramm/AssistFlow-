@@ -12,6 +12,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [users, setUsers] = useState([]);
   const [cursor, setCursor] = useState(null);
   const [query, setQuery] = useState('');
+  const [days, setDays] = useState(30);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const nav = superAdmin ? SUPER_NAV : ADMIN_NAV;
@@ -30,12 +31,12 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const loadOverview = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const path = superAdmin ? '/api/superadmin/health' : '/api/admin/overview';
-      const data = await api(path);
+      const usage = await api(`/api/admin/overview?days=${days}`);
+      const data = superAdmin ? { ...usage, ...(await api('/api/superadmin/health')) } : usage;
       setOverview(data);
     } catch (e) { setError(e.message); }
     finally { setLoading(false); }
-  }, [api, superAdmin]);
+  }, [api, superAdmin, days]);
 
   const loadUsers = useCallback(async (page = null) => {
     setLoading(true); setError('');
@@ -87,19 +88,34 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
       {loading ? <div className="admin-state" role="status">Loading current data…</div> : null}
       {!loading && (section === 'Overview' || section === 'System Health') && overview && (
         superAdmin ? <div className="admin-grid">
+          <Metric label="Total accounts" value={overview.accounts?.total} />
+          <Metric label="Total AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
+          <Metric label="Failed chat requests" value={overview.ai?.failed ?? 'Unavailable'} />
+          <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
           {Object.entries(overview.services || {}).map(([name, status]) => <article className="admin-card" key={name}>
             <span>{name.replaceAll('_', ' ')}</span><strong className="health-state">{status}</strong>
           </article>)}
-          <p className="admin-note">Only FastAPI and Firestore are measured by this endpoint. Other integrations are marked unverified.</p>
-        </div> : <div className="admin-grid">
+          <p className="admin-note">AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Only FastAPI and Firestore are measured by the health endpoint; other integrations are unverified.</p>
+        </div> : <div>
+          <label className="admin-range">Reporting window <select value={days} onChange={e => setDays(Number(e.target.value))}>
+            <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option>
+          </select></label>
+          <div className="admin-grid">
           <Metric label="Total registered users" value={overview.accounts?.total} />
           <Metric label="Verified users" value="Unavailable" />
           <Metric label="Suspended users" value={overview.accounts?.suspended} />
           <Metric label="AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
           <Metric label="Successful AI responses" value={overview.ai?.successful ?? 'Unavailable'} />
-          <Metric label="Positive feedback rate" value={overview.ai?.positive_feedback_rate ?? 'Unavailable'} />
-          <Metric label="Average response time" value={overview.ai?.average_latency_ms ? `${overview.ai.average_latency_ms} ms` : 'Unavailable'} />
-          <p className="admin-note">Counts reflect current Firestore user records. AI metrics require populated usage_metrics records; no estimate is shown.</p>
+          <Metric label="Failed chat requests" value={overview.ai?.failed ?? 'Unavailable'} />
+          <Metric label="Positive feedback rate" value={overview.ai?.positive_feedback_rate == null ? 'Unavailable' : `${overview.ai.positive_feedback_rate}%`} />
+          <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
+          <p className="admin-note">Account counts are current Firestore totals. AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Positive feedback rate is positive ratings divided by all ratings in that period; it is not AI accuracy.</p>
+          </div>
+          {overview.ai?.requests != null && <section className="admin-chart" aria-label="AI requests by day"><h2>AI requests by day</h2><div className="admin-bars">
+            {overview.requests_by_day.map(row => <div key={row.date} title={`${row.date}: ${row.requests} requests`}>
+              <span style={{ height: `${Math.max(2, 100 * row.requests / Math.max(1, ...overview.requests_by_day.map(day => day.requests)))}%` }} />
+            </div>)}
+          </div><p>{overview.window?.start} – {overview.window?.end} UTC</p></section>}
         </div>
       )}
       {!loading && ['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) && <section className="admin-users">

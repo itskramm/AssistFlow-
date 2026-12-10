@@ -38,7 +38,9 @@ Existing data remains in `users/{uid}`, with unbounded conversation and history 
 |---|---|---|
 | `users` | Existing profile and server-managed `role` / `status` | Active |
 | `audit_logs` | Server-recorded status changes and initial provisioning | Writes implemented; no client access |
-| `usage_metrics` | Optional aggregated AI metrics document | Read-only dashboard source; no producer yet |
+| `usage_metrics/{YYYY-MM-DD}` | Daily chat, source, latency, and feedback counters | Written by FastAPI after chat/feedback; no prompts or replies |
+
+`requests` counts authenticated `/api/chat` calls; `successful_ai` counts responses sourced from RAG or general Gemini guidance; `failed` counts requests that raised an unhandled chat-service error. Offline and fallback responses have separate source counters. Average latency divides the recorded latency sum by its sample count. Positive feedback rate divides positive submissions by all positive and negative submissions in the selected UTC window; submissions are not yet deduplicated or tied to a verified message.
 | `otp_challenges` | Hashed, expiring signup challenges | Server-only reads and writes |
 
 All other requested collections (knowledge documents, versions, feedback, security events, system metrics/settings, announcements) are not added. Firestore's unmatched paths remain denied by default. No database reset or data migration is performed.
@@ -48,7 +50,7 @@ All other requested collections (knowledge documents, versions, feedback, securi
 | Endpoint | Access | Purpose |
 |---|---|---|
 | `GET /api/me` | Verified signed-in user | Current UID, server-derived role, basic profile fields |
-| `GET /api/admin/overview` | Admin/superadmin | Firestore user counts and any explicitly populated usage metrics |
+| `GET /api/admin/overview?days=7|30|90` | Admin/superadmin | Current Firestore user counts and daily recorded usage metrics within the selected UTC window |
 | `GET /api/admin/users` | Admin/superadmin | Bounded account list and current-page filtering |
 | `PATCH /api/admin/users/{uid}/status` | Admin/superadmin | Suspend/reactivate regular users only; audit record written |
 | `PATCH /api/superadmin/users/{uid}/role` | Superadmin with authentication within five minutes | Promote/demote an existing active, verified account; revoke its refresh tokens and audit the change |
@@ -90,4 +92,4 @@ Switch back to the branch that preceded `feat/admin-superadmin-management`. No d
 
 ## Remaining work before merge
 
-This is an authorization foundation and partial admin shell, not completion of the requested management suite. OTP completion recovery and abuse controls beyond per-email cooldown, backend recovery OTP/invitations, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, a shared-auth Chrome extension token bridge, knowledge document lifecycle and Chroma indexing, actual analytics instrumentation, reports/announcements/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, production CORS, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.
+This is an authorization foundation and partial admin shell, not completion of the requested management suite. OTP completion recovery and abuse controls beyond per-email cooldown, backend recovery OTP/invitations, administrator invitation and suspension APIs, final-superadmin protection for future superadmin role operations, a shared-auth Chrome extension token bridge, knowledge document lifecycle and Chroma indexing, detailed retrieval/generation latency and provider usage instrumentation, reports/announcements/settings/maintenance, comprehensive security rules/indexes, audit/security monitoring, general rate limiting/request-size enforcement, production CORS, and end-to-end Firebase Emulator and deployed integration verification remain outstanding. Dashboard modules not backed by implemented APIs explicitly show that they are unavailable.

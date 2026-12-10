@@ -14,11 +14,13 @@ Endpoints:
 from pathlib import Path
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.core.config import OFFLINE_DB_PATH
 from app.api.auth import user_or_admin
+from app.services.usage_metrics import record_usage
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/api", tags=["chat"])
 logger = logging.getLogger("assistflow.feedback")
@@ -82,7 +84,8 @@ async def offline_status() -> dict:
 
 
 @router.post("/chat")
-async def chat(request: ChatRequest, req: Request, identity: dict = Depends(user_or_admin)) -> dict:
+async def chat(request: ChatRequest, req: Request, background_tasks: BackgroundTasks,
+               identity: dict = Depends(user_or_admin)) -> dict:
     """
     Accepts a natural-language query, runs the RAG pipeline, and returns a
     grounded response. Automatically falls back to the offline SQLite cache
@@ -98,8 +101,11 @@ async def chat(request: ChatRequest, req: Request, identity: dict = Depends(user
         )
     except Exception as exc:
         chat_logger.error("chat request failed: %s", type(exc).__name__)
+        await run_in_threadpool(record_usage, req.state.firestore, failed=True)
         raise HTTPException(status_code=500, detail="Chat service is temporarily unavailable") from exc
 
+    background_tasks.add_task(record_usage, req.state.firestore,
+                              source=result.get("source"), latency_ms=result.get("latency_ms"))
     return result
 
 
@@ -115,11 +121,13 @@ async def offline_query(request: OfflineQueryRequest, req: Request, identity: di
 
 
 @router.post("/feedback")
-async def feedback(request: FeedbackRequest, identity: dict = Depends(user_or_admin)) -> dict:
+async def feedback(request: FeedbackRequest, req: Request, background_tasks: BackgroundTasks,
+                   identity: dict = Depends(user_or_admin)) -> dict:
     """
     Receives agent feedback on a response. Currently logs to stdout;
     ready to be wired into a database for fine-tuning data collection.
     """
     rating_label = "thumbs_up" if request.rating == 1 else "thumbs_down"
     logger.info("feedback rating=%s", rating_label)
+    background_tasks.add_task(record_usage, req.state.firestore, rating=request.rating)
     return {"status": "ok", "rating": rating_label}
