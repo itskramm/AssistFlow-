@@ -35,6 +35,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { searchFaq, getTopicList } from './offlineFaq.js';
+import { isAuthenticationFailure } from './chatFailures.js';
+import AdminDashboard from './AdminDashboard.jsx';
 import {
   auth,
   db,
@@ -52,6 +54,7 @@ const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;
 const INACTIVITY_TIMEOUT_MS = 60 * 1000;
 const MINIMUM_AGE = 18;
+const AUTH_FAILURE_REPLY = 'Your session could not be authorized. Sign in again or contact an administrator.';
 
 const ICON_PATHS = {
   key: 'M13 9a4 4 0 1 0-2 3.5L5 18H2v-3l7-7',
@@ -428,7 +431,6 @@ function LoginScreen({ authNotice = '' }) {
   const [phone, setPhone] = useState('');
   const [birthday, setBirthday] = useState('');
   const [address, setAddress] = useState('');
-  const [accessType, setAccessType] = useState('User');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMePreference] = useState(true);
@@ -571,7 +573,7 @@ function LoginScreen({ authNotice = '' }) {
           phone_number: phone.trim(),
           birthday: Timestamp.fromDate(new Date(`${birthday}T00:00:00.000Z`)),
           address: address.trim(),
-          access_type: accessType,
+          access_type: 'User',
           role: 'User',
           avatar_url: null,
           created_at: serverTimestamp(),
@@ -716,16 +718,6 @@ function LoginScreen({ authNotice = '' }) {
                   placeholder="Your address"
                   rows="3"
                 />
-                <label htmlFor="login-access-type">Access type</label>
-                <select
-                  id="login-access-type"
-                  value={accessType}
-                  onChange={event => setAccessType(event.target.value)}
-                >
-                  <option value="Super Admin">Super Admin</option>
-                  <option value="Admin">Admin</option>
-                  <option value="User">User</option>
-                </select>
               </>
             )}
             <label htmlFor="login-email">{isSignUp ? 'Username / email address' : 'Username / email address'}</label>
@@ -1051,6 +1043,7 @@ export default function App() {
   const [passwordResetMode, setPasswordResetMode] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
   const [profile, setProfile] = useState(null);
+  const [accountRole, setAccountRole] = useState(null);
   const [messages,   setMessages]   = useState([]);
   const [sideMessages, setSideMessages] = useState([]);
   const [sideInput,  setSideInput]  = useState('');
@@ -1079,6 +1072,7 @@ export default function App() {
   const isOffline   = useRef(false);
   const chatRequestVersion = useRef(0);
   const historyLoadVersion = useRef(0);
+  const pendingConversationRef = useRef(null);
 
   useEffect(() => {
     if (!auth || !db) {
@@ -1093,7 +1087,13 @@ export default function App() {
       await setRememberMe(getRememberMe());
 
       if (!active) return;
-      unsubscribe = onAuthStateChanged(auth, nextUser => {
+      unsubscribe = onAuthStateChanged(auth, async nextUser => {
+        if (!nextUser) {
+          setSession(null);
+          setAccountRole(null);
+          setAuthLoading(false);
+          return;
+        }
         if (nextUser && !nextUser.emailVerified) {
           setSession(null);
           setAuthLoading(false);
@@ -1102,8 +1102,44 @@ export default function App() {
           return;
         }
         initialAuthState = false;
-        setSession(nextUser);
-        setAuthLoading(false);
+        try {
+          const token = await getIdToken(nextUser, true);
+          let response;
+          try {
+            response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+          } catch {
+            // Keep signed-in users on local FAQ mode when the backend is offline.
+            setAccountRole('user');
+            setSession(nextUser);
+            return;
+          }
+          if (!response.ok) {
+            const authorizationError = new Error('Your account is not authorized to use AssistFlow.');
+            authorizationError.status = response.status;
+            throw authorizationError;
+          }
+          const identity = await response.json();
+          const destination = identity.role === 'superadmin' ? '/superadmin'
+            : identity.role === 'admin' ? '/admin' : '/chat';
+          setAccountRole(identity.role);
+          setSession(nextUser);
+          if (window.location.pathname !== destination &&
+              (window.location.pathname === '/' || ['/admin', '/superadmin', '/chat'].includes(window.location.pathname))) {
+            window.history.replaceState({}, '', destination);
+          }
+        } catch (authorizationError) {
+          if (authorizationError.status >= 500) {
+            setAccountRole('user');
+            setSession(nextUser);
+            return;
+          }
+          setAuthNotice(authorizationError.message || 'Unable to verify account permissions.');
+          setAccountRole(null);
+          setSession(null);
+          await signOut(auth).catch(() => {});
+        } finally {
+          setAuthLoading(false);
+        }
       });
     };
 
@@ -1321,7 +1357,7 @@ export default function App() {
     }
   }, [session]);
 
-  const createConversation = useCallback(async (title) => {
+  const createConversation = useCallback(async (title, requestVersion) => {
     if (!db || !session?.uid) return null;
 
     const now = new Date().toISOString();
@@ -1338,6 +1374,8 @@ export default function App() {
       return null;
     }
 
+    if (requestVersion !== chatRequestVersion.current) return null;
+
     const data = {
       id: conversationRef.id,
       title: title.slice(0, 80),
@@ -1351,13 +1389,65 @@ export default function App() {
     return data.id;
   }, [session]);
 
-  const ensureConversation = useCallback(async (title) => (
-    activeConversationId || createConversation(title)
-  ), [activeConversationId, createConversation]);
+  const ensureConversation = useCallback((title, requestVersion = chatRequestVersion.current) => {
+    if (activeConversationId) return Promise.resolve(activeConversationId);
+
+    const pending = pendingConversationRef.current;
+    if (pending?.requestVersion === requestVersion) return pending.promise;
+
+    const promise = createConversation(title, requestVersion);
+    pendingConversationRef.current = { requestVersion, promise };
+    const clearPending = () => {
+      if (pendingConversationRef.current?.promise === promise) {
+        pendingConversationRef.current = null;
+      }
+    };
+    void promise.then(clearPending, clearPending);
+    return promise;
+  }, [activeConversationId, createConversation]);
+
+  const persistPromptHistoryInBackground = useCallback(({
+    prompt,
+    response,
+    source,
+    latencyMs,
+    channel = 'main',
+    conversationId = null,
+    conversationPromise = null,
+    requestVersion = chatRequestVersion.current,
+    messageId,
+    updateMessages,
+  }) => {
+    const persist = async () => {
+      const resolvedConversationId = conversationPromise
+        ? await conversationPromise
+        : conversationId;
+      if (requestVersion !== chatRequestVersion.current) return;
+
+      const history = await savePromptHistory({
+        prompt,
+        response,
+        source,
+        latencyMs,
+        channel,
+        conversationId: resolvedConversationId,
+      });
+      if (!history || requestVersion !== chatRequestVersion.current) return;
+
+      updateMessages(previous => previous.map(message => (
+        message.id === messageId
+          ? { ...message, historyId: history.id, createdAt: history.created_at }
+          : message
+      )));
+    };
+
+    void persist().catch(error => console.error('Unable to save prompt history:', error));
+  }, [savePromptHistory]);
 
   const handleLogout = useCallback(async () => {
     historyLoadVersion.current += 1;
     chatRequestVersion.current += 1;
+    pendingConversationRef.current = null;
     if (auth) await signOut(auth);
     setMessages([]);
     setSideMessages([]);
@@ -1418,8 +1508,10 @@ export default function App() {
 
     const conversation = getConversationTurns(messages);
     const requestVersion = chatRequestVersion.current;
-    const conversationId = await ensureConversation(trimmed);
-    if (requestVersion !== chatRequestVersion.current) return;
+    const conversationPromise = ensureConversation(trimmed, requestVersion).catch(error => {
+      console.error('Unable to create conversation:', error);
+      return null;
+    });
 
     // Switch to chat view on first message
     if (!chatMode) setChatMode(true);
@@ -1436,101 +1528,107 @@ export default function App() {
     if (isOffline.current) {
       const { answer, matched } = searchFaq(trimmed);
       if (requestVersion !== chatRequestVersion.current) return;
+      const assistantMessageId = Date.now() + 1;
       setMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', feedback: null,
         source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
-        conversationId,
+        conversationPromise,
+        requestVersion,
+        messageId: assistantMessageId,
+        updateMessages: setMessages,
       });
-      if (history) {
-        setMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
       setIsLoading(false);
       return;
     }
 
     // Online path
     try {
+      const headers = await authHeaders();
       const ctrl = new AbortController();
       const tid  = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-      const res  = await fetch(`${BACKEND_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
-        body: JSON.stringify({ message: trimmed, conversation }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      let res;
+      try {
+        res = await fetch(`${BACKEND_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ message: trimmed, conversation }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(tid);
+      }
+      if (!res.ok) {
+        const error = new Error(`HTTP ${res.status}`);
+        error.status = res.status;
+        throw error;
+      }
       const data = await res.json();
       if (requestVersion !== chatRequestVersion.current) return;
       isOffline.current = false;
+      const assistantMessageId = Date.now() + 1;
       setMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: data.reply || 'The system responded but returned no guidance.',
         feedback: null, source: data.source || 'rag',
         latency_ms: data.latency_ms, userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: data.reply || 'The system responded but returned no guidance.',
         source: data.source || 'rag',
         latencyMs: data.latency_ms,
-        conversationId,
+        conversationPromise,
+        requestVersion,
+        messageId: assistantMessageId,
+        updateMessages: setMessages,
       });
-      if (history) {
-        setMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
       setStatus(data.source === 'rag' || data.source === 'scope' || data.source === 'general' || data.source === 'help'
         ? 'Online'
         : 'Offline');
-    } catch {
+    } catch (error) {
+      if (requestVersion !== chatRequestVersion.current) return;
+      if (isAuthenticationFailure(error)) {
+        setMessages(prev => [...prev, {
+          id: Date.now() + 1,
+          sender: 'assistant',
+          text: AUTH_FAILURE_REPLY,
+          feedback: null,
+          source: null,
+          userText: trimmed,
+        }]);
+        return;
+      }
+
       isOffline.current = true;
       setStatus('Offline');
       const { answer, matched } = searchFaq(trimmed);
-      if (requestVersion !== chatRequestVersion.current) return;
+      const assistantMessageId = Date.now() + 1;
       setMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', feedback: null,
         source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
-        conversationId,
+        conversationPromise,
+        requestVersion,
+        messageId: assistantMessageId,
+        updateMessages: setMessages,
       });
-      if (history) {
-        setMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
     } finally {
       setIsLoading(false);
     }
-  }, [chatMode, ensureConversation, isLoading, messages, savePromptHistory]);
+  }, [authHeaders, chatMode, ensureConversation, isLoading, messages, persistPromptHistoryInBackground]);
 
   const handleSubmit      = e => { e.preventDefault(); sendMessage(input); };
   const handleRetry       = useCallback(t => { if (t) sendMessage(t); }, [sendMessage]);
@@ -1549,89 +1647,91 @@ export default function App() {
 
     if (isOffline.current) {
       const { answer, matched } = searchFaq(trimmed);
+      const assistantMessageId = Date.now() + 1;
       setSideMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
         channel: 'sidebar',
+        messageId: assistantMessageId,
+        updateMessages: setSideMessages,
       });
-      if (history) {
-        setSideMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
       setSideLoading(false);
       return;
     }
 
     try {
+      const headers = await authHeaders();
       const ctrl = new AbortController();
       const tid  = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-      const res  = await fetch(`${BACKEND_URL}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...await authHeaders() },
-        body: JSON.stringify({ message: trimmed, conversation }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      let res;
+      try {
+        res = await fetch(`${BACKEND_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ message: trimmed, conversation }),
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(tid);
+      }
+      if (!res.ok) {
+        const error = new Error(`HTTP ${res.status}`);
+        error.status = res.status;
+        throw error;
+      }
       const data = await res.json();
+      const assistantMessageId = Date.now() + 1;
       setSideMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: data.reply || 'No guidance returned.',
         source: data.source || 'rag', userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: data.reply || 'No guidance returned.',
         source: data.source || 'rag',
         latencyMs: data.latency_ms,
         channel: 'sidebar',
+        messageId: assistantMessageId,
+        updateMessages: setSideMessages,
       });
-      if (history) {
-        setSideMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
+    } catch (error) {
+      if (isAuthenticationFailure(error)) {
+        setSideMessages(prev => [...prev, {
+          id: Date.now() + 1,
+          sender: 'assistant',
+          text: AUTH_FAILURE_REPLY,
+          source: null,
+          userText: trimmed,
+        }]);
+        return;
       }
-    } catch {
+
       const { answer, matched } = searchFaq(trimmed);
+      const assistantMessageId = Date.now() + 1;
       setSideMessages(prev => [...prev, {
-        id: Date.now() + 1, sender: 'assistant',
+        id: assistantMessageId, sender: 'assistant',
         text: matched ? answer : '', source: matched ? 'offline-cache' : 'offline-topics',
         userText: trimmed,
       }]);
-      const history = await savePromptHistory({
+      persistPromptHistoryInBackground({
         prompt: trimmed,
         response: matched ? answer : '',
         source: matched ? 'offline-cache' : 'offline-topics',
         channel: 'sidebar',
+        messageId: assistantMessageId,
+        updateMessages: setSideMessages,
       });
-      if (history) {
-        setSideMessages(prev => prev.map(message => (
-          message.sender === 'assistant' &&
-          message.userText === trimmed &&
-          !message.historyId
-            ? { ...message, historyId: history.id, createdAt: history.created_at }
-            : message
-        )));
-      }
     } finally {
       setSideLoading(false);
     }
-  }, [savePromptHistory, sideLoading, sideMessages]);
+  }, [authHeaders, persistPromptHistoryInBackground, sideLoading, sideMessages]);
 
   const handleFeedback = useCallback(async (messageId, rating) => {
     setMessages(prev => prev.map(m => m.id === messageId ? { ...m, feedback: rating } : m));
@@ -1656,6 +1756,7 @@ export default function App() {
   // ── New chat ──
   const newChat = () => {
     chatRequestVersion.current += 1;
+    pendingConversationRef.current = null;
     setMessages([]);
     setChatMode(false);
     setActiveConversationId(null);
@@ -1686,6 +1787,18 @@ export default function App() {
   }
 
   if (!session) return <LoginScreen authNotice={authNotice} />;
+
+  if (accountRole === 'admin' || accountRole === 'superadmin') {
+    const isSuperAdmin = accountRole === 'superadmin';
+    if (window.location.pathname !== (isSuperAdmin ? '/superadmin' : '/admin')) {
+      window.history.replaceState({}, '', isSuperAdmin ? '/superadmin' : '/admin');
+    }
+    return <AdminDashboard superAdmin={isSuperAdmin} session={session} onLogout={handleLogout} />;
+  }
+
+  if (window.location.pathname === '/admin' || window.location.pathname === '/superadmin') {
+    window.history.replaceState({}, '', '/chat');
+  }
 
   return (
     <div className="app-shell">

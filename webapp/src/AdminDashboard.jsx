@@ -1,0 +1,114 @@
+import { useCallback, useEffect, useState } from 'react';
+import { getIdToken } from 'firebase/auth';
+import './admin.css';
+
+const BACKEND = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
+const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
+const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
+
+export default function AdminDashboard({ superAdmin, session, onLogout }) {
+  const [section, setSection] = useState('Overview');
+  const [overview, setOverview] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [cursor, setCursor] = useState(null);
+  const [query, setQuery] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const nav = superAdmin ? SUPER_NAV : ADMIN_NAV;
+
+  const api = useCallback(async (path, options = {}) => {
+    const token = await getIdToken(session);
+    const response = await fetch(`${BACKEND}${path}`, {
+      ...options,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...options.headers },
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || `Request failed (${response.status})`);
+    return body;
+  }, [session]);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const path = superAdmin ? '/api/superadmin/health' : '/api/admin/overview';
+      const data = await api(path);
+      setOverview(data);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [api, superAdmin]);
+
+  const loadUsers = useCallback(async (page = null) => {
+    setLoading(true); setError('');
+    try {
+      const params = new URLSearchParams({ limit: '25' });
+      if (page) params.set('page_token', page);
+      if (query.trim()) params.set('q', query.trim());
+      const data = await api(`/api/admin/users?${params}`);
+      setUsers(data.items); setCursor(data.next_page_token);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [api, query]);
+
+  useEffect(() => { if (section === 'Overview' || section === 'System Health') void loadOverview(); }, [section, loadOverview]);
+  useEffect(() => { if (section === 'Users' || section === 'Account Management') void loadUsers(); }, [section, loadUsers]);
+
+  const changeStatus = async (uid, status) => {
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(uid)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
+      await loadUsers();
+    } catch (e) { setError(e.message); }
+  };
+
+  const title = superAdmin ? 'Super Administrator' : 'Administrator';
+  return <main className="admin-shell">
+    <aside className="admin-sidebar">
+      <a className="admin-brand" href="/chat"><img src="/bubble-logo.png" alt="" /> AssistFlow</a>
+      <p className="admin-role">{title}</p>
+      <nav aria-label="Administration">
+        {nav.map(item => <button key={item} className={section === item ? 'selected' : ''}
+          onClick={() => setSection(item)}>{item}</button>)}
+      </nav>
+      <button className="admin-logout" onClick={onLogout}>Sign out</button>
+    </aside>
+    <section className="admin-content">
+      <header className="admin-header"><div><p>AssistFlow management</p><h1>{section}</h1></div>
+        <span>{session.email}</span></header>
+      {error && <div className="admin-alert" role="alert">{error}</div>}
+      {loading ? <div className="admin-state" role="status">Loading current data…</div> : null}
+      {!loading && (section === 'Overview' || section === 'System Health') && overview && (
+        superAdmin ? <div className="admin-grid">
+          {Object.entries(overview.services || {}).map(([name, status]) => <article className="admin-card" key={name}>
+            <span>{name.replaceAll('_', ' ')}</span><strong className="health-state">{status}</strong>
+          </article>)}
+          <p className="admin-note">Only FastAPI and Firestore are measured by this endpoint. Other integrations are marked unverified.</p>
+        </div> : <div className="admin-grid">
+          <Metric label="Total registered users" value={overview.accounts?.total} />
+          <Metric label="Verified users" value="Unavailable" />
+          <Metric label="Suspended users" value={overview.accounts?.suspended} />
+          <Metric label="AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
+          <Metric label="Successful AI responses" value={overview.ai?.successful ?? 'Unavailable'} />
+          <Metric label="Positive feedback rate" value={overview.ai?.positive_feedback_rate ?? 'Unavailable'} />
+          <Metric label="Average response time" value={overview.ai?.average_latency_ms ? `${overview.ai.average_latency_ms} ms` : 'Unavailable'} />
+          <p className="admin-note">Counts reflect current Firestore user records. AI metrics require populated usage_metrics records; no estimate is shown.</p>
+        </div>
+      )}
+      {!loading && (section === 'Users' || section === 'Account Management') && <section className="admin-users">
+        <form className="admin-search" onSubmit={e => { e.preventDefault(); void loadUsers(); }}>
+          <label htmlFor="user-search">Search by name or email</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
+          <button type="submit">Search</button>
+        </form>
+        {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>
+          {users.map(user => <tr key={user.uid}><td>{user.full_name || user.email}<small>{user.email}</small></td><td>{user.role}</td><td>{user.status}</td>
+            <td>{user.role.toLowerCase().replaceAll(' ', '') === 'user' && <button onClick={() => changeStatus(user.uid, user.status === 'suspended' ? 'active' : 'suspended')}>{user.status === 'suspended' ? 'Reactivate' : 'Suspend'}</button>}</td></tr>)}
+        </tbody></table></div> : !loading && <div className="admin-state">No matching accounts.</div>}
+        {cursor && <button className="admin-next" onClick={() => loadUsers(cursor)}>Next page</button>}
+      </section>}
+      {!loading && !['Overview', 'System Health', 'Users', 'Account Management'].includes(section) &&
+        <div className="admin-state">This module is not connected to a backend data source yet.</div>}
+    </section>
+  </main>;
+}
+
+function Metric({ label, value }) {
+  return <article className="admin-card"><span>{label}</span><strong>{value ?? 'Unavailable'}</strong></article>;
+}

@@ -62,22 +62,24 @@ that user's `conversations` and `history` collections below it. See
 mapping and migration notes.
 
 Firebase Auth sends account verification, password reset, and sign-in links.
-The signup form stores the user's full name, phone number, birthday, address,
-and requested access type in the user's Firestore profile. Passwords stay in
-Firebase Auth. Profiles start with the `User` role; browser users cannot assign
-themselves a privileged role.
+The signup form stores the user's full name, phone number, birthday, and address
+in the user's Firestore profile. Passwords stay in Firebase Auth. New profiles
+always receive the `User` role; the public form does not offer privileged access.
 
 The registration form validates full name characters, Philippine mobile
 formats (`09XXXXXXXXX` or `+639XXXXXXXXX`), a dynamically calculated minimum
-age of 18, an email-shaped username, access-type selection, and an 8–16
+age of 18, an email-shaped username, and an 8–16
 character password containing uppercase, lowercase, a number, and a special
-character. The effective profile role defaults to `User`; selecting `Admin` or
-`Super Admin` is stored as the requested access type, but privileged roles must
-be assigned by a trusted administrator.
+character.
 
-EmailJS is intended for custom application emails. Authentication emails are
-sent by Firebase Auth, and the current app does not yet send other email types.
-The Firebase web app values are public client configuration; never expose a
+Firebase sends verification and password-reset links. The current signup also
+uses a browser-generated EmailJS code; this code is not a trusted security
+control. FastAPI independently enforces Firebase's verified-email claim.
+Administrative APIs require backend Application Default Credentials and
+Firebase ID-token validation. See
+[`docs/ADMIN_ARCHITECTURE.md`](../docs/ADMIN_ARCHITECTURE.md) for the current
+scope, provisioning, deployment requirements, and unfinished modules. The
+Firebase web app values are public client configuration; never expose a
 service-account credential in Vite variables or the browser.
 
 ## Build for Production

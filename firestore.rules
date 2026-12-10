@@ -5,10 +5,17 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == uid;
     }
 
+    function activeAccount(uid) {
+      let path = /databases/$(database)/documents/users/$(uid);
+      return exists(path)
+        && (!('status' in get(path).data) || get(path).data.status == 'active')
+        && (!('disabled' in get(path).data) || get(path).data.disabled != true);
+    }
+
     function verifiedOwner(uid) {
       return ownsUser(uid)
         && request.auth.token.email_verified == true
-        && exists(/databases/$(database)/documents/users/$(uid));
+        && activeAccount(uid);
     }
 
     function validAccessType(value) {
@@ -57,7 +64,7 @@ service cloud.firestore {
         && request.resource.data.created_at == request.time
         && request.resource.data.updated_at == request.time;
 
-      allow get: if ownsUser(uid) && request.auth.token.email_verified == true;
+      allow get: if ownsUser(uid) && request.auth.token.email_verified == true && activeAccount(uid);
       allow list, delete: if false;
       allow update: if verifiedOwner(uid)
         && request.resource.data.diff(resource.data).affectedKeys()

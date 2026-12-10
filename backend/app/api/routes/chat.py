@@ -12,13 +12,17 @@ Endpoints:
 """
 
 from pathlib import Path
+import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.core.config import OFFLINE_DB_PATH
+from app.api.auth import user_or_admin
 
 router = APIRouter(prefix="/api", tags=["chat"])
+logger = logging.getLogger("assistflow.feedback")
+chat_logger = logging.getLogger("assistflow.chat")
 
 
 # ---------------------------------------------------------------------------
@@ -78,7 +82,7 @@ async def offline_status() -> dict:
 
 
 @router.post("/chat")
-async def chat(request: ChatRequest, req: Request) -> dict:
+async def chat(request: ChatRequest, req: Request, identity: dict = Depends(user_or_admin)) -> dict:
     """
     Accepts a natural-language query, runs the RAG pipeline, and returns a
     grounded response. Automatically falls back to the offline SQLite cache
@@ -93,13 +97,14 @@ async def chat(request: ChatRequest, req: Request) -> dict:
             conversation=request.conversation,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        chat_logger.error("chat request failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Chat service is temporarily unavailable") from exc
 
     return result
 
 
 @router.post("/offline-query")
-async def offline_query(request: OfflineQueryRequest, req: Request) -> dict:
+async def offline_query(request: OfflineQueryRequest, req: Request, identity: dict = Depends(user_or_admin)) -> dict:
     """
     Queries the local SQLite cache directly — no internet or Gemini API needed.
     Use this as a guaranteed-available fallback when the main /api/chat endpoint
@@ -110,15 +115,11 @@ async def offline_query(request: OfflineQueryRequest, req: Request) -> dict:
 
 
 @router.post("/feedback")
-async def feedback(request: FeedbackRequest) -> dict:
+async def feedback(request: FeedbackRequest, identity: dict = Depends(user_or_admin)) -> dict:
     """
     Receives agent feedback on a response. Currently logs to stdout;
     ready to be wired into a database for fine-tuning data collection.
     """
     rating_label = "thumbs_up" if request.rating == 1 else "thumbs_down"
-    print(
-        f"[FEEDBACK] rating={rating_label} | "
-        f"query={request.message[:80]!r} | "
-        f"reply={request.reply[:80]!r}"
-    )
+    logger.info("feedback rating=%s", rating_label)
     return {"status": "ok", "rating": rating_label}

@@ -16,6 +16,7 @@ Example log line:
 
 import logging
 import time
+from uuid import uuid4
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -29,6 +30,8 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:
         start = time.perf_counter()
+        request_id = str(uuid4())
+        request.state.request_id = request_id
 
         try:
             response = await call_next(request)
@@ -36,21 +39,24 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         except Exception as exc:
             elapsed = round((time.perf_counter() - start) * 1000, 1)
             logger.error(
-                "%s %s | ERROR | %.1fms | %s",
+                "request_id=%s %s %s | ERROR | %.1fms | %s",
+                request_id,
                 request.method,
                 request.url.path,
                 elapsed,
-                exc,
+                type(exc).__name__,
             )
             raise
 
         elapsed = round((time.perf_counter() - start) * 1000, 1)
         logger.info(
-            "%s %s | %s | %.1fms",
+            "request_id=%s %s %s | %s | %.1fms",
+            request_id,
             request.method,
             request.url.path,
             status_code,
             elapsed,
         )
 
+        response.headers["X-Request-ID"] = request_id
         return response
