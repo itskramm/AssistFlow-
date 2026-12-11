@@ -26,6 +26,10 @@ class Verification(Challenge):
     code: str
 
 
+class SignupCompletion(BaseModel):
+    requested_access_type: str = "User"
+
+
 def _configuration():
     values = [os.getenv(name) for name in ("OTP_HMAC_KEY", "EMAILJS_SERVICE_ID", "EMAILJS_TEMPLATE_ID", "EMAILJS_PUBLIC_KEY")]
     if not all(values) or len(values[0]) < 32:
@@ -122,7 +126,7 @@ async def verify(body: Verification):
 
 
 @router.post("/complete")
-async def complete(authorization: str | None = Header(default=None)):
+async def complete(body: SignupCompletion, authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Authentication required")
     key = _configuration()[0]
@@ -134,6 +138,9 @@ async def complete(authorization: str | None = Header(default=None)):
     email = _email(claims.get("email", ""))
     ref = db.collection("otp_challenges").document(_digest(key, email))
     profile = db.collection("users").document(claims["uid"])
+    requested = body.requested_access_type.strip().lower().replace(" ", "")
+    if requested not in {"user", "admin", "superadmin"}:
+        raise HTTPException(status_code=422, detail="Invalid requested access type")
     from firebase_admin import firestore
 
     transaction = db.transaction()
@@ -149,7 +156,9 @@ async def complete(authorization: str | None = Header(default=None)):
                 user.get("email", "").lower() != email or user.get("role") != "User" or
                 user.get("otp_verified") is not False):
             raise HTTPException(status_code=403, detail="Registration verification failed")
-        tx.update(profile, {"otp_verified": True})
+        tx.update(profile, {"otp_verified": True,
+                            "requested_access_type": requested,
+                            "access_request_status": "pending" if requested != "user" else "none"})
         tx.update(ref, {"consumed": True, "code_hash": ""})
 
     await run_in_threadpool(bind, transaction)

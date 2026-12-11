@@ -172,8 +172,9 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <label htmlFor="user-search">Filter current page by name or email</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
           <button type="submit">Search</button>
         </form>
-        {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>
-          {users.map(user => <tr key={user.uid}><td>{user.full_name || user.email}<small>{user.email}</small></td><td>{user.role}</td><td>{user.status}</td>
+        {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Access request</th><th>Status</th><th>Action</th></tr></thead><tbody>
+          {users.map(user => <tr key={user.uid}><td>{user.full_name || user.email}<small>{user.email}</small></td><td>{user.role}</td>
+            <td>{user.access_request_status === 'pending' ? `${user.requested_access_type} (pending)` : user.access_request_status === 'approved' ? `${user.requested_access_type} (approved)` : user.access_request_status === 'declined' ? `${user.requested_access_type} (declined)` : '—'}</td><td>{user.status}</td>
             <td>{user.role.toLowerCase().replaceAll(' ', '') === 'user' && <button onClick={() => changeStatus(user.uid, user.status === 'suspended' ? 'active' : 'suspended')}>{user.status === 'suspended' ? 'Reactivate' : 'Suspend'}</button>}{' '}
               {superAdmin && ['user', 'admin'].includes(user.role.toLowerCase().replaceAll(' ', '')) && user.status === 'active' &&
                 <button onClick={() => changeRole(user.uid, user.role.toLowerCase() === 'admin' ? 'user' : 'admin')}>

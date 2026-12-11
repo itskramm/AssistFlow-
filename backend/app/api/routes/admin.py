@@ -64,6 +64,8 @@ def list_users(request: Request, limit: int = 25, page_token: str | None = None,
                 or needle in str((d.to_dict() or {}).get("full_name", "")).casefold()]
     return {"items": [{"uid": d.id, "email": d.get("email"), "full_name": d.get("full_name"),
                        "role": d.get("role", "User"), "status": d.get("status", "active"),
+                       "requested_access_type": d.get("requested_access_type"),
+                       "access_request_status": d.get("access_request_status", "none"),
                        "created_at": str(d.get("created_at", ""))} for d in docs],
             "next_page_token": page[-1].id if len(page) == limit else None}
 
@@ -142,7 +144,11 @@ def set_role(uid: str, body: RoleChange, request: Request,
     auth.set_custom_user_claims(uid, claims)
     now = datetime.now(timezone.utc)
     batch = db.batch()
-    batch.update(target, {"role": "Admin" if body.role == "admin" else "User", "updated_at": now})
+    updates = {"role": "Admin" if body.role == "admin" else "User", "updated_at": now}
+    if data.get("access_request_status") == "pending":
+        requested = str(data.get("requested_access_type", "")).lower().replace(" ", "")
+        updates["access_request_status"] = "approved" if requested == body.role else "declined"
+    batch.update(target, updates)
     batch.set(db.collection("audit_logs").document(), {
         "actor_uid": identity["uid"], "actor_role": identity["role"],
         "action": "account.role_changed", "target_uid": uid, "outcome": "success",

@@ -414,6 +414,7 @@ function LoginScreen({ authNotice = '' }) {
   const [phone, setPhone] = useState('');
   const [birthday, setBirthday] = useState('');
   const [address, setAddress] = useState('');
+  const [accessType, setAccessType] = useState('User');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMePreference] = useState(true);
@@ -581,10 +582,13 @@ function LoginScreen({ authNotice = '' }) {
         await sendEmailVerification(createdUser, { url: window.location.origin });
         const registrationToken = await getIdToken(createdUser);
         const completion = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
-          method: 'POST', headers: { Authorization: `Bearer ${registrationToken}` },
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${registrationToken}` },
+          body: JSON.stringify({ requested_access_type: accessType }),
         });
         if (!completion.ok) throw new Error('Account created, but email code completion failed. Contact support.');
-        setNotice('Account created. Check your email and click Firebase’s verification link, then sign in.');
+        setNotice(accessType === 'User'
+          ? 'Account created. Check your email and click Firebase’s verification link, then sign in.'
+          : `Account created as a User. Your ${accessType} access request is pending administrator approval. Check your email and click Firebase’s verification link, then sign in.`);
         setPassword('');
         setConfirmPassword('');
       } catch (signUpError) {
@@ -628,11 +632,11 @@ function LoginScreen({ authNotice = '' }) {
     setPhone('');
     setBirthday('');
     setAddress('');
-    setAccessType('User');
     otpChallenge.current = null;
     setOtpEmail('');
     setOtpInput('');
     setRecoveryEmail('');
+    setAccessType('User');
   };
 
   const switchTo = nextMode => {
@@ -723,6 +727,17 @@ function LoginScreen({ authNotice = '' }) {
                   placeholder="Your address"
                   rows="3"
                 />
+                <label htmlFor="login-access-type">Access type</label>
+                <select id="login-access-type" value={accessType} onChange={event => {
+                  setAccessType(event.target.value);
+                  setError('');
+                  otpChallenge.current = null; setOtpEmail(''); setOtpInput('');
+                }}>
+                  <option value="User">User</option>
+                  <option value="Admin">Admin (access request)</option>
+                  <option value="Super Admin">Super Admin (access request)</option>
+                </select>
+                {accessType !== 'User' && <p className="login-field-hint">Your account will be created as a User. The requested access level requires approval by an authorized administrator.</p>}
               </>
             )}
             <label htmlFor="login-email">{isSignUp ? 'Username / email address' : 'Username / email address'}</label>

@@ -29,7 +29,12 @@ def main(uid: str) -> None:
     claims = dict(user.custom_claims or {})
     claims["role"] = "superadmin"
     auth.set_custom_user_claims(uid, claims)
-    profile_ref.update({"role": "Super Admin", "status": "active", "updated_at": now})
+    updates = {"role": "Super Admin", "status": "active", "updated_at": now}
+    profile_data = profile.to_dict() or {}
+    if profile_data.get("access_request_status") == "pending":
+        requested = str(profile_data.get("requested_access_type", "")).lower().replace(" ", "")
+        updates["access_request_status"] = "approved" if requested == "superadmin" else "declined"
+    profile_ref.update(updates)
     db.collection("audit_logs").add({
         "actor_uid": "server_provisioning", "actor_role": "system",
         "action": "superadmin.provisioned", "target_uid": uid,
