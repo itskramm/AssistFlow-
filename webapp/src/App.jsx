@@ -452,7 +452,11 @@ function LoginScreen({ authNotice = '' }) {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (!auth || !db) return;
+    setError('');
+    if (!auth || !db) {
+      setError('Firebase sign-in is not ready in this deployment. Refresh the page or contact the AssistFlow administrator.');
+      return;
+    }
     const trimmedEmail = email.trim();
 
     if (!isValidEmail(trimmedEmail)) {
@@ -636,9 +640,14 @@ function LoginScreen({ authNotice = '' }) {
           setNotice('Enter the verification code sent to your email to finish registration.');
         }
       } catch (signInError) {
-        setError(signInError.code === 'auth/too-many-requests'
-          ? 'Too many sign-in attempts. Please wait and try again.'
-          : 'Invalid email or password.');
+        const messages = {
+          'auth/too-many-requests': 'Too many sign-in attempts. Please wait and try again.',
+          'auth/network-request-failed': 'Could not reach Firebase Authentication. Check your connection and try again.',
+          'auth/invalid-credential': 'The email or password was not accepted.',
+          'auth/user-disabled': 'This Firebase account is disabled. Contact the AssistFlow administrator.',
+          'auth/operation-not-allowed': 'Email and password sign-in is not enabled for this Firebase project.',
+        };
+        setError(messages[signInError.code] || `Sign-in failed${signInError.code ? ` (${signInError.code})` : ''}. Please try again.`);
       } finally {
         setIsSubmitting(false);
       }
