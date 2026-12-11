@@ -13,6 +13,16 @@ import firebase_admin
 from firebase_admin import auth, firestore
 
 
+def validate_target_profile(profile_data: dict) -> None:
+    if (profile_data.get("status") != "active"
+            or profile_data.get("disabled") is True
+            or profile_data.get("otp_verified") is not True
+            or profile_data.get("authorization_state", "active") != "active"):
+        raise SystemExit("Target profile must already be active, OTP-verified, enabled, and fully authorized")
+    if profile_data.get("role") not in {"User", "Admin", "Super Admin"}:
+        raise SystemExit("Target profile has an unsupported role; reconcile it before provisioning")
+
+
 def main(uid: str) -> None:
     if os.environ.get("ASSISTFLOW_PROVISION_SUPERADMIN") != f"CONFIRM:{uid}":
         raise SystemExit("Set ASSISTFLOW_PROVISION_SUPERADMIN=CONFIRM:<uid> to authorize provisioning")
@@ -25,12 +35,13 @@ def main(uid: str) -> None:
     profile = profile_ref.get()
     if not profile.exists:
         raise SystemExit("Target UID must already have an AssistFlow users/{uid} profile")
+    profile_data = profile.to_dict() or {}
+    validate_target_profile(profile_data)
     now = datetime.now(timezone.utc)
     claims = dict(user.custom_claims or {})
     claims["role"] = "superadmin"
     auth.set_custom_user_claims(uid, claims)
-    updates = {"role": "Super Admin", "status": "active", "updated_at": now}
-    profile_data = profile.to_dict() or {}
+    updates = {"role": "Super Admin", "updated_at": now}
     if profile_data.get("access_request_status") == "pending":
         requested = str(profile_data.get("requested_access_type", "")).lower().replace(" ", "")
         updates["access_request_status"] = "approved" if requested == "superadmin" else "declined"
