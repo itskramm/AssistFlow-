@@ -1,8 +1,8 @@
 """
 ingest_knowledge.py
 -------------------
-Reads all .md, .txt, and .pdf files from backend/data/knowledge/, chunks them,
-embeds them using Google text-embedding-004, and stores them in ChromaDB.
+Reads all .md and .txt files from backend/data/knowledge/, chunks them,
+embeds them using Google's Gemini embedding model, and stores them in ChromaDB.
 
 Run from the backend directory:
     python scripts/ingest_knowledge.py
@@ -10,6 +10,7 @@ Run from the backend directory:
 
 import os
 import sys
+from uuid import uuid4
 from pathlib import Path
 
 # Allow imports from backend/app
@@ -23,6 +24,7 @@ import chromadb
 from chromadb.config import Settings
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from app.services.knowledge_index import ACTIVE_COLLECTION_FILE, activate_collection
 
 # ---------------------------------------------------------------------------
 # Config
@@ -117,8 +119,8 @@ def ingest() -> None:
     vectors = embeddings_model.embed_documents(texts)
     print(f"  → {len(vectors)} embeddings generated.\n")
 
-    # 4. Store in ChromaDB
-    print("Step 4: Storing embeddings in ChromaDB...")
+    # 4. Build a separate collection before atomically switching readers to it.
+    print("Step 4: Building a staged ChromaDB collection...")
     Path(CHROMA_DB_PATH).mkdir(parents=True, exist_ok=True)
     client = chromadb.PersistentClient(
         path=str(CHROMA_DB_PATH),
@@ -128,15 +130,9 @@ def ingest() -> None:
         ),
     )
 
-    # Drop and recreate collection for a clean ingest
-    try:
-        client.delete_collection(COLLECTION_NAME)
-        print(f"  Existing collection '{COLLECTION_NAME}' cleared.")
-    except Exception:
-        pass
-
+    staged_name = f"assistflow_kb_{uuid4().hex[:16]}"
     collection = client.create_collection(
-        name=COLLECTION_NAME,
+        name=staged_name,
         metadata={"hnsw:space": "cosine"},
     )
 
@@ -144,9 +140,13 @@ def ingest() -> None:
         ids=[c["id"] for c in chunks],
         embeddings=vectors,
         documents=texts,
-        metadatas=[{"source": c["source"]} for c in chunks],
+        metadatas=[{"source": c["source"], "index_generation": staged_name} for c in chunks],
     )
-    print(f"  → {len(chunks)} chunk(s) stored in collection '{COLLECTION_NAME}'.\n")
+    if collection.count() != len(chunks):
+        raise RuntimeError("Staged knowledge index verification failed; active index was not changed")
+
+    activate_collection(CHROMA_DB_PATH, staged_name)
+    print(f"  → {len(chunks)} chunks verified; active index switched to '{staged_name}'.\n")
     print("=== Ingestion complete! ===\n")
 
 

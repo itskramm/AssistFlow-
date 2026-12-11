@@ -74,6 +74,23 @@ def test_retrieve_discards_distant_chunks():
     assert sources == ["supported.md"]
 
 
+def test_retrieve_uses_atomically_activated_collection(tmp_path, monkeypatch):
+    (tmp_path / "active_knowledge_collection").write_text("assistflow_kb_1234567890abcdef")
+    monkeypatch.setattr(chat_service_module, "CHROMA_DB_PATH", str(tmp_path))
+
+    class FakeCollection:
+        def count(self): return 0
+
+    class FakeChroma:
+        def get_collection(self, name):
+            assert name == "assistflow_kb_1234567890abcdef"
+            return FakeCollection()
+
+    service = object.__new__(ChatService)
+    service._chroma = FakeChroma()
+    assert service._retrieve("test") == ([], [])
+
+
 def test_offline_fallback_does_not_match_generic_words(tmp_path, monkeypatch):
     db_path = tmp_path / "offline.db"
     with sqlite3.connect(db_path) as connection:

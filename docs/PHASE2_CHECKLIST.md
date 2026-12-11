@@ -46,19 +46,22 @@ Comparison point: `29bf3ef9084a887f372c08131581937e83e4fa14`
 - Super Admin access-request review, retryable role-transition reconciliation endpoints, and paginated audit/security-event views are implemented. Health checks now report Firestore operational only after a bounded read succeeds.
 - Admin user search uses indexed prefix queries instead of filtering only the first fetched page. Access-request and role-transition composite indexes and new environment-variable examples are included.
 - Existing general-mode Gemini requests preserve bounded conversation memory; telemetry and CRM context are redacted before external model calls.
+- Knowledge reindexing now creates and verifies a staged Chroma collection and atomically switches the active pointer; the previous index is retained for rollback. The script documentation now accurately limits supported sources to Markdown and text.
+- Chroma ingestion no longer deletes the active collection before reindex. Retrieval switches only after the staged collection count is verified; tests cover pointer replacement and active collection selection.
 
 ### Verification on the working tree
 
-- Backend: 34 passed, 2 skipped on the latest complete run; Python compile check passed. The recovery/privacy focused rerun passed 7 tests after its added grant-supersession assertions.
+- Backend: 37 passed, 2 skipped on the latest complete run; Python compile check passed. The recovery/privacy focused rerun passed 7 tests after its added grant-supersession assertions.
 - Frontend: 3 tests passed; Vite production build passed. The generated JavaScript remains about 935 kB minified and triggers the existing 500 kB warning.
 - Firestore emulator, production Firebase/EmailJS/Gemini, Vercel proxy, Render deployment, browser E2E, and load tests were not run.
 - Tests that import the Gemini service generate `:memory:.ses` artifacts; those are removed from the working tree after test runs.
+- A troubleshooting import attempt unexpectedly entered the legacy ingest script's live embedding phase. It was interrupted before embedding completed and before any Chroma write. Regression tests now import only the provider-free pointer helper. The live Chroma database files remain unmodified by this work.
 
 ### Remaining work / known blockers
 
 - Registration recovery, multi-tab/session-expiration warning, full request cancellation on account switching, durable offline sync, and Chrome extension flows still need targeted integration tests and further implementation.
 - Firestore-backed limits use a shared global counter document per feature; high concurrency can create contention. Client IP is taken from the direct ASGI peer until a trusted proxy policy is configured.
 - Firestore local/emulator rules tests and production index deployment are pending. Legacy accounts missing explicit status/OTP fields remain blocked pending a reviewed dry-run reconciliation process.
-- The dashboards still have visible modules without real backing implementations (including knowledge ingestion, AI analytics/report export, configuration, retention/data management, maintenance controls, quotas, and service checks). Metrics are labeled unavailable where unsupported.
+- The dashboards still have visible modules without real backing implementations (including admin-managed document upload/approval/versioning despite the safer CLI reindex flow, AI analytics/report export, configuration, retention/data management, maintenance controls, quotas, and service checks). Metrics are labeled unavailable where unsupported.
 - No before/after AI answer-quality or retrieval benchmark and no concurrency benchmark have been completed. Provider integration and deployment checks require configured credentials and authorized environments.
 - Do not merge or deploy this branch until the remaining auth, dashboard, Firestore, browser, extension, and deployment verification is complete.

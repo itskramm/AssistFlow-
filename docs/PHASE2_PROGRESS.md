@@ -19,6 +19,8 @@ flowchart LR
 
 Firebase custom claims and `users/{uid}` authorization records must agree for administrative roles. API authorization requires a verified Firebase email, active Firestore status, completed OTP verification, and a stable authorization state. The Firestore Admin SDK bypasses rules, so backend routes still enforce these checks independently.
 
+Knowledge ingestion builds a new immutable Chroma collection, verifies its chunk count, and atomically replaces the `active_knowledge_collection` pointer. Existing collections remain available for rollback. Chat retrieval reads that pointer and falls back to the legacy `assistflow_knowledge` collection when no pointer exists. This protects the current retrieval collection from a failed batch ingestion; it does not yet provide document-level admin upload, approval, versioning, or Firestore metadata management. The source loader supports Markdown and text; PDF parsing is not implemented.
+
 ## Effective role boundaries
 
 | Capability | User | Admin | Super Admin |

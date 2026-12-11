@@ -489,7 +489,11 @@ class ChatService:
         Runs synchronously — always call via asyncio.to_thread().
         """
         try:
-            collection = self._chroma.get_collection(COLLECTION_NAME)
+            active_pointer = Path(CHROMA_DB_PATH) / "active_knowledge_collection"
+            active_name = active_pointer.read_text(encoding="utf-8").strip() if active_pointer.exists() else COLLECTION_NAME
+            if not re.fullmatch(r"[A-Za-z0-9_-]{3,63}", active_name):
+                raise ValueError("Invalid active knowledge collection pointer")
+            collection = self._chroma.get_collection(active_name)
         except Exception:
             # Collection doesn't exist yet — knowledge base not ingested
             logger.warning(
