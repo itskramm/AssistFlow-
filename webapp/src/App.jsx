@@ -44,7 +44,9 @@ import {
   setRememberMe,
 } from './firebaseClient.js';
 
-const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
+// Production API requests use Vercel's same-origin proxy to avoid backend CORS failures.
+// Local development keeps VITE_BACKEND_URL=http://127.0.0.1:8000 in .env.local.
+const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || '';
 const FETCH_TIMEOUT_MS = 15000;
 const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;
@@ -147,11 +149,16 @@ function isValidEmail(value) {
 }
 
 async function sendSignupOtp(email) {
-  const response = await fetch(`${BACKEND_URL}/api/auth/otp/start`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email }),
-  });
+  let response;
+  try {
+    response = await fetch(`${BACKEND_URL}/api/auth/otp/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+  } catch {
+    throw new Error('Unable to reach the signup service. Please retry in a moment.');
+  }
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(detail.detail || 'Unable to send verification code.');

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getIdToken } from 'firebase/auth';
 import './admin.css';
 
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'https://assistflow-backend-ctbq.onrender.com';
+const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
 const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
 const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
 
