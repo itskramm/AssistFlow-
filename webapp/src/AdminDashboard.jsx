@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmailAuthProvider, getIdToken, reauthenticateWithCredential } from 'firebase/auth';
+import { resolveApiBaseUrl } from './apiBase.js';
 import './admin.css';
 
-const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+const BACKEND = resolveApiBaseUrl(import.meta.env.DEV, import.meta.env.VITE_BACKEND_URL);
 const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
 const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
 

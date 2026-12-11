@@ -375,5 +375,7 @@ For production deployment, use the detailed guides:
 - [Render setup guide](docs/RENDER_SETUP_GUIDE.md)
 - [Web application guide](docs/WEBAPP.md)
 
-Keep Gemini and server credentials in the backend environment. Configure CORS,
-`VITE_BACKEND_URL`, and the Firebase web app values for the deployed frontend.
+Keep Gemini and server credentials in the backend environment. Production
+frontend requests use the same-origin Vercel `/api/*` rewrite in
+`webapp/vercel.json`; do not set `VITE_BACKEND_URL` to Render on Vercel. Use
+`VITE_BACKEND_URL=http://127.0.0.1:8000` only for local Vite development.

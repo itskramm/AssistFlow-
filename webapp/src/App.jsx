@@ -30,6 +30,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { searchFaq, getTopicList } from './offlineFaq.js';
+import { resolveApiBaseUrl } from './apiBase.js';
 import { isAuthenticationFailure } from './chatFailures.js';
 import AdminDashboard from './AdminDashboard.jsx';
 import {
@@ -40,9 +41,7 @@ import {
   setRememberMe,
 } from './firebaseClient.js';
 
-// Production API requests use Vercel's same-origin proxy to avoid backend CORS failures.
-// Local development keeps VITE_BACKEND_URL=http://127.0.0.1:8000 in .env.local.
-const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || '';
+const BACKEND_URL = resolveApiBaseUrl(import.meta.env.DEV, import.meta.env.VITE_BACKEND_URL);
 const FETCH_TIMEOUT_MS = 15000;
 const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;

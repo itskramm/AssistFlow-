@@ -126,16 +126,15 @@ docker run -p 8080:80 assistflow-webapp
 
 ### Backend URL
 
-Edit `src/App.jsx` to change the backend endpoint:
+For local Vite development, set the backend endpoint in `webapp/.env.local`:
 
 ```javascript
-const BACKEND_URL = 'http://127.0.0.1:8000';  // Change this for production
+VITE_BACKEND_URL=http://127.0.0.1:8000
 ```
 
-For production, use:
-```javascript
-const BACKEND_URL = 'https://your-backend-domain.com';
-```
+In production, API calls use the same-origin Vercel `/api/*` rewrite. Do not
+configure a direct Render URL in the Vercel frontend environment. For local
+Vite development, configure `VITE_BACKEND_URL` in `webapp/.env.local` as shown above.
 
 ### Port Configuration
 

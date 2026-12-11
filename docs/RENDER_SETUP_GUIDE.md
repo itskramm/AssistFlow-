@@ -233,17 +233,16 @@ npm run dev
 
 #### For Production Web App Deployment
 
-Create `webapp/.env.production`:
+Production frontend requests use the same-origin Vercel `/api/*` rewrite in
+`webapp/vercel.json`. Do not set a direct Render URL in Vercel's
+`VITE_BACKEND_URL` variable. For local Vite development only, configure:
 
 ```env
-VITE_BACKEND_URL=https://assistflow-backend.onrender.com
+VITE_BACKEND_URL=http://127.0.0.1:8000
 ```
 
-Update `webapp/src/App.jsx` to use environment variable:
-
-```javascript
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://127.0.0.1:8000';
-```
+The frontend ignores `VITE_BACKEND_URL` in production builds and uses the Vercel
+rewrite, avoiding browser-to-Render CORS preflights.
 
 ---
 
