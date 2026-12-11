@@ -64,6 +64,16 @@ def test_missing_security_state_fails_closed(monkeypatch):
     assert error.value.status_code == 403
 
 
+def test_firebase_admin_service_account_json_parser(monkeypatch):
+    monkeypatch.delenv("FIREBASE_SERVICE_ACCOUNT_JSON", raising=False)
+    assert authz._service_account_info() is None
+    valid = ('{"type":"service_account","project_id":"assistflow-test",'
+             '"client_email":"test@example.com","private_key":"not-a-real-key"}')
+    assert authz._service_account_info(valid)["project_id"] == "assistflow-test"
+    with pytest.raises(ValueError):
+        authz._service_account_info('{"type":"service_account","project_id":"missing-fields"}')
+
+
 def test_admin_claim_must_match_authorization_record(monkeypatch):
     with pytest.raises(HTTPException) as error:
         run_auth({"uid": "u1", "email_verified": True, "role": "admin"}, {"role": "User"}, ("admin",), monkeypatch)

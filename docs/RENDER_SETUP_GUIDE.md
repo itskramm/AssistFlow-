@@ -5,6 +5,31 @@
 **Cost:** 100% Free (750 hours/month)  
 **Setup Time:** 15 minutes
 
+## Firebase Admin configuration for an existing Render service
+
+If the deployed frontend shows a generic sign-in error and `/api/me` returns
+HTTP 503, Render may be running without Firebase Admin credentials. The basic
+`/api/health` liveness check does not verify Firebase authorization.
+
+1. In Firebase Console, open **Project settings → Service accounts** and
+   generate or use the service-account JSON for the same Firebase project as
+   the frontend. Keep the JSON private.
+2. In Render, open the AssistFlow backend service, then **Environment**. Add
+   the key `FIREBASE_SERVICE_ACCOUNT_JSON` and paste the complete JSON file as
+   its value. Do not add it to Vercel, a frontend `.env` file, Git, or chat.
+3. Save the environment change and deploy/restart the backend so the new
+   process loads the secret.
+4. Verify `https://assistflow-backend-ctbq.onrender.com/api/me` without an
+   Authorization header returns **401 Authentication required**. A malformed
+   bearer token should also return 401. A 503 means Firebase Admin is still
+   unavailable; check the backend's private Render logs and verify the JSON
+   belongs to the configured Firebase project.
+5. Reload AssistFlow and sign in again. If the service account was rotated,
+   revoke the old key in Google Cloud after confirming the new deployment.
+
+The backend accepts this variable as an alternative to Application Default
+Credentials and `GOOGLE_APPLICATION_CREDENTIALS`. It is only read server-side.
+
 ---
 
 ## 📋 What You'll Need

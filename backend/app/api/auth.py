@@ -1,18 +1,45 @@
 """Firebase ID-token validation and server-managed role enforcement."""
 
 from functools import lru_cache
+import json
+import os
 
 from fastapi import Depends, Header, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
+
+
+def _service_account_info(raw: str | None = None) -> dict | None:
+    """Parse an optional Firebase Admin service-account JSON secret."""
+    raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON") if raw is None else raw
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("FIREBASE_SERVICE_ACCOUNT_JSON must contain valid service-account JSON") from exc
+    if (not isinstance(info, dict) or info.get("type") != "service_account"
+            or not info.get("project_id") or not info.get("client_email")
+            or not info.get("private_key")):
+        raise ValueError("FIREBASE_SERVICE_ACCOUNT_JSON is missing required service-account fields")
+    return info
 
 
 @lru_cache(maxsize=1)
 def _firebase_clients():
     try:
         import firebase_admin
-        from firebase_admin import auth, firestore
+        from firebase_admin import auth, credentials, firestore
 
-        app = firebase_admin.get_app() if firebase_admin._apps else firebase_admin.initialize_app()
+        if firebase_admin._apps:
+            app = firebase_admin.get_app()
+        else:
+            info = _service_account_info()
+            if info:
+                app = firebase_admin.initialize_app(
+                    credentials.Certificate(info), {"projectId": info["project_id"]})
+            else:
+                # Supports Application Default Credentials and GOOGLE_APPLICATION_CREDENTIALS.
+                app = firebase_admin.initialize_app()
         return auth, firestore.client(app)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Firebase authorization is not configured") from exc
