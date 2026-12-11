@@ -19,6 +19,9 @@ ENV/
 .env.*
 !.env.example
 
+# Firebase Admin service-account keys
+*-firebase-adminsdk-*.json
+
 # Node / frontend
 node_modules/
 coverage/

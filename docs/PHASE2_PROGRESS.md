@@ -43,6 +43,8 @@ Public access-type selection is only a request. The profile role remains `User`;
 
 Use the existing backend environment names. New shared rate limit records require `RATE_LIMIT_HMAC_KEY` (or the existing OTP key fallback). Set secret values through the deployment secret manager; never commit them. The backend examples include the OTP and recovery quotas. The frontend inactivity timeout defaults to 30 minutes and can be set with `VITE_INACTIVITY_TIMEOUT_MS`.
 
+Super Admin provisioning can explicitly reconcile only a profile where both `status` and `otp_verified` fields are absent, provided the Firebase identity is enabled and its email is already verified, the profile UID/email and legacy User role match, and `created_at` exists. This requires a second UID-specific environment confirmation and writes a separate audit event. New/incomplete registrations and partially populated authorization records are rejected.
+
 EmailJS provider acceptance is not proof of inbox delivery. Recovery uses `EMAILJS_RECOVERY_CODE_TEMPLATE_ID` with the existing signup template as fallback. The access decision notice is optional and requires `EMAILJS_ACCESS_DECISION_TEMPLATE_ID`.
 
 ## Firestore changes
