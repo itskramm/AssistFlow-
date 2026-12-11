@@ -64,8 +64,6 @@ def list_users(request: Request, limit: int = 25, page_token: str | None = None,
                 or needle in str((d.to_dict() or {}).get("full_name", "")).casefold()]
     return {"items": [{"uid": d.id, "email": d.get("email"), "full_name": d.get("full_name"),
                        "role": d.get("role", "User"), "status": d.get("status", "active"),
-                       "requested_access_type": d.get("requested_access_type"),
-                       "access_request_status": d.get("access_request_status", "none"),
                        "created_at": str(d.get("created_at", ""))} for d in docs],
             "next_page_token": page[-1].id if len(page) == limit else None}
 
