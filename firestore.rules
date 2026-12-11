@@ -8,9 +8,10 @@ service cloud.firestore {
     function activeAccount(uid) {
       let path = /databases/$(database)/documents/users/$(uid);
       return exists(path)
-        && (!('status' in get(path).data) || get(path).data.status == 'active')
+        && ('status' in get(path).data) && get(path).data.status == 'active'
         && (!('disabled' in get(path).data) || get(path).data.disabled != true)
-        && (!('otp_verified' in get(path).data) || get(path).data.otp_verified == true);
+        && ('otp_verified' in get(path).data) && get(path).data.otp_verified == true
+        && (!('authorization_state' in get(path).data) || get(path).data.authorization_state == 'active');
     }
 
     function verifiedOwner(uid) {
@@ -59,7 +60,7 @@ service cloud.firestore {
         && adultBirthday(request.resource.data.birthday)
         && request.resource.data.address is string
         && request.resource.data.address.size() > 0
-        && validAccessType(request.resource.data.access_type)
+        && request.resource.data.access_type == 'User'
         && request.resource.data.role == 'User'
         && request.resource.data.otp_verified == false
         && (request.resource.data.avatar_url == null || request.resource.data.avatar_url is string)

@@ -33,11 +33,13 @@ def require_roles(*roles):
         if not profile.exists:
             raise HTTPException(status_code=403, detail="Account is not authorized")
         data = profile.to_dict() or {}
-        if data.get("status", "active") != "active" or data.get("disabled") is True:
+        if data.get("status") != "active" or data.get("disabled") is True:
             raise HTTPException(status_code=403, detail="Account is suspended or disabled")
-        if data.get("otp_verified") is False:
+        if data.get("otp_verified") is not True:
             raise HTTPException(status_code=403, detail="Registration verification is incomplete")
-        profile_role = str(data.get("role", "User")).lower().replace(" ", "")
+        if data.get("authorization_state", "active") != "active":
+            raise HTTPException(status_code=403, detail="Account authorization is being reconciled")
+        profile_role = str(data.get("role", "")).lower().replace(" ", "")
         role = {"user": "user", "admin": "admin", "superadmin": "superadmin"}.get(profile_role)
         token_role = claims.get("role")
         if role is None or (token_role is not None and token_role != role):

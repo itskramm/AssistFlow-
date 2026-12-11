@@ -53,8 +53,15 @@ def run_auth(claims, profile, roles, monkeypatch):
 
 
 def test_regular_user_authorized_from_server_record(monkeypatch):
-    identity = run_auth({"uid": "u1", "email_verified": True}, {"role": "User"}, ("user",), monkeypatch)
+    identity = run_auth({"uid": "u1", "email_verified": True},
+                        {"role": "User", "status": "active", "otp_verified": True}, ("user",), monkeypatch)
     assert identity["role"] == "user"
+
+
+def test_missing_security_state_fails_closed(monkeypatch):
+    with pytest.raises(HTTPException) as error:
+        run_auth({"uid": "u1", "email_verified": True}, {"role": "User"}, ("user",), monkeypatch)
+    assert error.value.status_code == 403
 
 
 def test_admin_claim_must_match_authorization_record(monkeypatch):

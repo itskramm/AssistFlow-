@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { getIdToken } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { EmailAuthProvider, getIdToken, reauthenticateWithCredential } from 'firebase/auth';
 import './admin.css';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
 const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
-const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
+const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
 
 export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [section, setSection] = useState('Overview');
@@ -13,6 +13,12 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [announcements, setAnnouncements] = useState([]);
   const [feedback, setFeedback] = useState([]);
   const [feedbackCursor, setFeedbackCursor] = useState(null);
+  const [accessRequests, setAccessRequests] = useState([]);
+  const [accessRequestCursor, setAccessRequestCursor] = useState(null);
+  const [accessRequestStatus, setAccessRequestStatus] = useState('pending');
+  const [governanceRows, setGovernanceRows] = useState([]);
+  const [governanceCursor, setGovernanceCursor] = useState(null);
+  const [declineReason, setDeclineReason] = useState('');
   const [announcementCursor, setAnnouncementCursor] = useState(null);
   const [announcementTitle, setAnnouncementTitle] = useState('');
   const [announcementBody, setAnnouncementBody] = useState('');
@@ -21,6 +27,11 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [days, setDays] = useState(30);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [roleTarget, setRoleTarget] = useState(null);
+  const [reauthPassword, setReauthPassword] = useState('');
+  const [roleChanging, setRoleChanging] = useState(false);
+  const roleDialogRef = useRef(null);
+  const roleTriggerRef = useRef(null);
   const nav = superAdmin ? SUPER_NAV : ADMIN_NAV;
 
   const api = useCallback(async (path, options = {}) => {
@@ -76,10 +87,55 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     finally { setLoading(false); }
   }, [api]);
 
+  const loadAccessRequests = useCallback(async (page = null) => {
+    setLoading(true); setError('');
+    try {
+      const params = new URLSearchParams({ status: accessRequestStatus, limit: '25' });
+      if (page) params.set('page_token', page);
+      const data = await api(`/api/superadmin/access-requests?${params}`);
+      setAccessRequests(data.items); setAccessRequestCursor(data.next_page_token);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [api, accessRequestStatus]);
+
+  const loadGovernanceRows = useCallback(async (sectionName, page = null) => {
+    setLoading(true); setError('');
+    try {
+      const params = new URLSearchParams({ limit: '25' });
+      if (page) params.set('page_token', page);
+      const endpoint = sectionName === 'Audit Logs' ? 'audit-logs' : 'security-events';
+      const data = await api(`/api/superadmin/${endpoint}?${params}`);
+      setGovernanceRows(data.items); setGovernanceCursor(data.next_page_token);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, [api]);
+
   useEffect(() => { if (section === 'Overview' || section === 'System Health') void loadOverview(); }, [section, loadOverview]);
   useEffect(() => { if (['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section)) void loadUsers(); }, [section, loadUsers]);
   useEffect(() => { if (section === 'Announcements') void loadAnnouncements(); }, [section, loadAnnouncements]);
   useEffect(() => { if (section === 'Feedback') void loadFeedback(); }, [section, loadFeedback]);
+  useEffect(() => { if (section === 'Access Requests' && superAdmin) void loadAccessRequests(); }, [section, superAdmin, loadAccessRequests]);
+  useEffect(() => { if (['Audit Logs', 'Security Events'].includes(section) && superAdmin) void loadGovernanceRows(section); }, [section, superAdmin, loadGovernanceRows]);
+  useEffect(() => {
+    if (!roleTarget) {
+      roleTriggerRef.current?.focus();
+      return undefined;
+    }
+    const dialog = roleDialogRef.current;
+    const onKeyDown = event => {
+      if (event.key === 'Escape') { event.preventDefault(); setRoleTarget(null); return; }
+      if (event.key !== 'Tab' || !dialog) return;
+      const items = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled])')];
+      if (!items.length) return;
+      if (event.shiftKey && document.activeElement === items[0]) {
+        event.preventDefault(); items.at(-1).focus();
+      } else if (!event.shiftKey && document.activeElement === items.at(-1)) {
+        event.preventDefault(); items[0].focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [roleTarget]);
 
   const createAnnouncement = async (event, status) => {
     event.preventDefault(); setError('');
@@ -111,11 +167,40 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   };
 
   const changeRole = async (uid, role) => {
-    if (!window.confirm(`${role === 'admin' ? 'Appoint this account as an administrator' : 'Remove administrator access'}?`)) return;
+    setError('');
+    roleTriggerRef.current = document.activeElement;
+    setRoleTarget({ uid, role, action: 'role' });
+    setReauthPassword('');
+  };
+
+  const decideAccessRequest = (uid, decision) => {
+    setError(''); setDeclineReason(''); roleTriggerRef.current = document.activeElement;
+    setRoleTarget({ uid, decision, role: 'admin', action: 'access-request' });
+    setReauthPassword('');
+  };
+
+  const confirmRoleChange = async event => {
+    event.preventDefault();
+    if (!roleTarget || !session?.email) return;
+    setRoleChanging(true); setError('');
     try {
-      await api(`/api/superadmin/users/${encodeURIComponent(uid)}/role`, { method: 'PATCH', body: JSON.stringify({ role }) });
-      await loadUsers();
-    } catch (e) { setError(e.message); }
+      await reauthenticateWithCredential(session,
+        EmailAuthProvider.credential(session.email, reauthPassword));
+      if (roleTarget.action === 'access-request') {
+        await api(`/api/superadmin/access-requests/${encodeURIComponent(roleTarget.uid)}`, {
+          method: 'PATCH', body: JSON.stringify({ decision: roleTarget.decision,
+            reason: roleTarget.decision === 'declined' ? declineReason.trim() : null }),
+        });
+      } else {
+        await api(`/api/superadmin/users/${encodeURIComponent(roleTarget.uid)}/role`, {
+          method: 'PATCH', body: JSON.stringify({ role: roleTarget.role }),
+        });
+      }
+      setRoleTarget(null); setReauthPassword('');
+      if (roleTarget.action === 'access-request') await loadAccessRequests();
+      else await loadUsers();
+    } catch (e) { setError(e.code === 'auth/invalid-credential' ? 'Password was not accepted.' : e.message); }
+    finally { setRoleChanging(false); }
   };
 
   const title = superAdmin ? 'Super Administrator' : 'Administrator';
@@ -141,8 +226,9 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <Metric label="Total AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
           <Metric label="Failed chat requests" value={overview.ai?.failed ?? 'Unavailable'} />
           <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
-          {Object.entries(overview.services || {}).map(([name, status]) => <article className="admin-card" key={name}>
-            <span>{name.replaceAll('_', ' ')}</span><strong className="health-state">{status}</strong>
+          {Object.entries(overview.services || {}).map(([name, service]) => <article className="admin-card" key={name}>
+            <span>{name.replaceAll('_', ' ')}</span><strong className="health-state">{service?.status || 'unverified'}</strong>
+            <small>{service?.source || ''}</small>
           </article>)}
           <p className="admin-note">AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Only FastAPI and Firestore are measured by the health endpoint; other integrations are unverified.</p>
         </div> : <div>
@@ -169,7 +255,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
       )}
       {!loading && ['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) && <section className="admin-users">
         <form className="admin-search" onSubmit={e => { e.preventDefault(); void loadUsers(); }}>
-          <label htmlFor="user-search">Filter current page by name or email</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
+          <label htmlFor="user-search">Search names or email prefixes across accounts</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
           <button type="submit">Search</button>
         </form>
         {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>
@@ -181,6 +267,29 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
                 </button>}</td></tr>)}
         </tbody></table></div> : !loading && <div className="admin-state">No matching accounts.</div>}
         {cursor && <button className="admin-next" onClick={() => loadUsers(cursor)}>Next page</button>}
+      </section>}
+      {!loading && section === 'Access Requests' && superAdmin && <section className="admin-users">
+        <label className="admin-range" htmlFor="access-request-status">Request status
+          <select id="access-request-status" value={accessRequestStatus} onChange={event => setAccessRequestStatus(event.target.value)}>
+            <option value="pending">Pending</option><option value="approved">Approved</option>
+            <option value="declined">Declined</option><option value="cancelled">Cancelled</option>
+          </select>
+        </label>
+        {accessRequests.length ? <div className="admin-table-wrap"><table>
+          <thead><tr><th>Account</th><th>Requested access</th><th>Status</th><th>Submitted</th><th>Action</th></tr></thead>
+          <tbody>{accessRequests.map(item => <tr key={item.uid}>
+            <td>{item.email}<small>{item.uid}</small></td>
+            <td>{item.requested_access_type}</td><td>{item.status}</td>
+            <td>{item.created_at ? new Date(item.created_at).toLocaleString() : 'Unavailable'}</td>
+            <td>{item.status === 'pending' && <>
+              {item.requested_access_type === 'admin'
+                ? <button onClick={() => decideAccessRequest(item.uid, 'approved')}>Approve Admin</button>
+                : <span className="admin-note">Super Admin requests require trusted server provisioning.</span>}{' '}
+              <button onClick={() => decideAccessRequest(item.uid, 'declined')}>Decline</button>
+            </>}</td>
+          </tr>)}</tbody>
+        </table></div> : <div className="admin-state">No {accessRequestStatus} access requests.</div>}
+        {accessRequestCursor && <button className="admin-next" onClick={() => loadAccessRequests(accessRequestCursor)}>Next page</button>}
       </section>}
       {!loading && section === 'Announcements' && <section className="admin-users">
         <form className="admin-announcement-form" onSubmit={e => createAnnouncement(e, 'draft')}>
@@ -209,9 +318,43 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
         </tbody></table></div> : <div className="admin-state">No verified feedback recorded.</div>}
         {feedbackCursor && <button className="admin-next" onClick={() => loadFeedback(feedbackCursor)}>Next page</button>}
       </section>}
-      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Roles and Permissions', 'Announcements', 'Feedback'].includes(section) &&
+      {!loading && ['Audit Logs', 'Security Events'].includes(section) && superAdmin && <section className="admin-users">
+        <p className="admin-note">Sensitive prompt and credential fields are excluded. Metadata is allowlisted and sanitized.</p>
+        {governanceRows.length ? <div className="admin-table-wrap"><table><thead><tr>
+          <th>Time</th><th>Action</th><th>Actor</th><th>Target</th><th>Outcome</th><th>Request ID</th>
+        </tr></thead><tbody>{governanceRows.map(row => <tr key={row.id}>
+          <td>{row.timestamp ? new Date(row.timestamp).toLocaleString() : 'Unavailable'}</td>
+          <td>{row.action || row.type || 'Event'}</td><td>{row.actor_uid || 'System'}<small>{row.actor_role || ''}</small></td>
+          <td>{row.target_uid || row.target_resource || 'Unavailable'}</td><td>{row.outcome || 'Unavailable'}</td>
+          <td>{row.request_id || 'Unavailable'}</td>
+        </tr>)}</tbody></table></div> : <div className="admin-state">No {section.toLowerCase()} recorded.</div>}
+        {governanceCursor && <button className="admin-next" onClick={() => loadGovernanceRows(section, governanceCursor)}>Next page</button>}
+      </section>}
+      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Announcements', 'Feedback', 'Audit Logs', 'Security Events'].includes(section) &&
         <div className="admin-state">This module is not connected to a backend data source yet.</div>}
     </section>
+    {roleTarget && <div className="admin-modal-backdrop">
+      <section ref={roleDialogRef} className="admin-reauth-dialog" role="dialog" aria-modal="true" aria-labelledby="role-change-title" tabIndex={-1}>
+        <h2 id="role-change-title">{roleTarget.action === 'access-request' ? `Confirm ${roleTarget.decision} decision` : 'Confirm administrator change'}</h2>
+        <p>Re-enter your password to verify your recent sign-in before this privileged action.</p>
+        <form onSubmit={confirmRoleChange}>
+          {roleTarget.action === 'access-request' && roleTarget.decision === 'declined' && <>
+            <label htmlFor="access-decline-reason">Reason for declining</label>
+            <textarea id="access-decline-reason" required minLength={3} maxLength={500} rows={3}
+              value={declineReason} onChange={event => setDeclineReason(event.target.value)} />
+          </>}
+          <label htmlFor="role-reauth-password">Your password</label>
+          <input id="role-reauth-password" type="password" required autoComplete="current-password"
+            autoFocus value={reauthPassword} onChange={event => setReauthPassword(event.target.value)} />
+          <div className="admin-dialog-actions">
+            <button type="button" disabled={roleChanging} onClick={() => setRoleTarget(null)}>Cancel</button>
+            <button type="submit" disabled={roleChanging || (roleTarget.action === 'access-request' && roleTarget.decision === 'declined' && !declineReason.trim())}>
+              {roleChanging ? 'Saving…' : roleTarget.action === 'access-request' ? `Confirm ${roleTarget.decision}` : 'Confirm change'}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>}
   </main>;
 }
 

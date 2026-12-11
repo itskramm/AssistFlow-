@@ -11,6 +11,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from app.services.rate_limits import client_ip, enforce_limits
 
 from app.api.auth import _firebase_clients, user_or_admin
 
@@ -31,6 +32,10 @@ class PairCode(BaseModel):
 
 @router.post("/pairings")
 async def create_pairing(request: Request, identity: dict = Depends(user_or_admin)):
+    await enforce_limits(request.state.firestore, [
+        (f"pair-create-ip:{client_ip(request)}", 20, 3600),
+        (f"pair-create-uid:{identity['uid']}", 5, 3600),
+    ])
     code = base64.b32encode(secrets.token_bytes(10)).decode().rstrip("=")
     digest = _code_hash(code)
     db = request.state.firestore
@@ -58,7 +63,12 @@ async def create_pairing(request: Request, identity: dict = Depends(user_or_admi
 
 
 @router.post("/redeem")
-async def redeem_pairing(body: PairCode):
+async def redeem_pairing(body: PairCode, request: Request):
+    _, rate_db = _firebase_clients()
+    await enforce_limits(rate_db, [
+        (f"pair-redeem-ip:{client_ip(request)}", 30, 900),
+        ("pair-redeem-global", 2000, 86400),
+    ])
     if body.client == "widget" and not os.getenv("FIREBASE_WEB_API_KEY"):
         raise HTTPException(status_code=503, detail="Widget Firebase configuration is not available")
     digest = _code_hash(body.code)
@@ -85,8 +95,10 @@ async def redeem_pairing(body: PairCode):
             user = profile.to_dict() if profile.exists else {}
             if (not hmac.compare_digest(data.get("code_hash", ""), digest) or
                     data.get("consumed") or data.get("expires_at") <= datetime.now(timezone.utc) or
-                    user.get("status", "active") != "active" or user.get("disabled") is True or
-                    user.get("otp_verified") is False):
+                    user.get("status") != "active" or user.get("disabled") is True or
+                    user.get("otp_verified") is not True or
+                    user.get("authorization_state", "active") != "active" or
+                    str(user.get("role", "")).lower().replace(" ", "") not in {"user", "admin", "superadmin"}):
                 raise HTTPException(status_code=400, detail="Invalid or expired pairing code")
             tx.update(ref, {"consumed": True, "code_hash": ""})
 

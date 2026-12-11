@@ -25,6 +25,7 @@ import re
 import socket
 import sqlite3
 import time
+import threading
 from pathlib import Path
 
 import chromadb
@@ -37,6 +38,7 @@ from app.core.config import (
     CHROMA_DB_PATH,
     OFFLINE_DB_PATH,
 )
+from app.services.privacy import redact_conversation, redact_page_context, redact_sensitive
 
 logger = logging.getLogger("assistflow.chat_service")
 
@@ -75,6 +77,19 @@ _NETWORK_ERRORS = (
     "no route to host", "failed to connect to all addresses",
     "failed_precondition",
 )
+_provider_health_lock = threading.Lock()
+_provider_health = {"checked_at": 0.0, "reachable": False}
+
+
+def _cached_provider_reachable() -> bool:
+    now = time.monotonic()
+    with _provider_health_lock:
+        ttl = 20.0 if _provider_health["reachable"] else 3.0
+        if now - _provider_health["checked_at"] < ttl:
+            return bool(_provider_health["reachable"])
+        reachable = _check_internet(timeout=1.0)
+        _provider_health.update(checked_at=time.monotonic(), reachable=reachable)
+        return reachable
 
 _CONTEXT_STOP_WORDS = {
     "about", "after", "again", "also", "and", "are", "can", "could", "does",
@@ -359,13 +374,14 @@ class ChatService:
 
         Returns a dict with: reply, status, source, latency_ms, retrieved_sources
         """
-        text = (message or "").strip()
+        text = redact_sensitive((message or "").strip()[:4000])
         if not text:
             return {"reply": "Please provide a valid support request.", "status": "error"}
 
         start = time.perf_counter()
         sources: list[str] = []
-        conversation = conversation or []
+        conversation = redact_conversation(conversation)
+        page_context = redact_page_context(page_context)
 
         special_response = _special_response(text)
         if special_response:
@@ -379,7 +395,7 @@ class ChatService:
             }
 
         # ── Step 1: connectivity probe ──────────────────────────────────────
-        is_online = await asyncio.to_thread(_check_internet)
+        is_online = await asyncio.to_thread(_cached_provider_reachable)
 
         if is_online:
             # ── Step 2: full RAG pipeline ───────────────────────────────────
@@ -401,6 +417,8 @@ class ChatService:
                     generation_conversation,
                     response_mode,
                 )
+                with _provider_health_lock:
+                    _provider_health.update(checked_at=time.monotonic(), reachable=True)
                 source = "rag" if response_mode == "grounded" else "general"
                 latency_ms = round((time.perf_counter() - start) * 1000, 1)
                 logger.info("process_message done | source=%s latency_ms=%s", source, latency_ms)
@@ -412,6 +430,8 @@ class ChatService:
                     "retrieved_sources": sources,
                 }
             except Exception as exc:
+                with _provider_health_lock:
+                    _provider_health.update(checked_at=time.monotonic(), reachable=False)
                 logger.warning(
                     "RAG pipeline failed (%s). Falling back to offline cache.",
                     type(exc).__name__,
@@ -575,7 +595,12 @@ class ChatService:
         if response_mode == "general":
             context_chunks = []
             page_context = None
-            conversation = []
+            conversation = redact_conversation(conversation)
+        else:
+            context_chunks = [redact_sensitive(chunk) for chunk in context_chunks]
+            conversation = redact_conversation(conversation)
+            page_context = redact_page_context(page_context)
+        query = redact_sensitive(query)
 
         # --- Knowledge base context ---
         if context_chunks:

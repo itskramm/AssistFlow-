@@ -10,6 +10,8 @@ from app.api.routes import extension_pairing as pairing
 
 def test_pairing_is_single_use_and_bound_to_existing_uid(monkeypatch):
     monkeypatch.setenv("EXTENSION_PAIRING_HMAC_KEY", "k" * 40)
+    async def no_limits(*args, **kwargs): return None
+    monkeypatch.setattr(pairing, "enforce_limits", no_limits)
     from firebase_admin import firestore
     monkeypatch.setattr(firestore, "transactional", lambda fn: fn)
     stored = {}
@@ -32,7 +34,8 @@ def test_pairing_is_single_use_and_bound_to_existing_uid(monkeypatch):
             return Snapshot(self.data, self)
 
     pair_ref = Ref(stored)
-    user_ref = Ref({"status": "active", "otp_verified": True})
+    user_ref = Ref({"status": "active", "otp_verified": True, "role": "User",
+                    "authorization_state": "active"})
 
     class Query:
         def where(self, key, op, digest):
@@ -82,16 +85,21 @@ def test_pairing_is_single_use_and_bound_to_existing_uid(monkeypatch):
     issued = asyncio.run(pairing.create_pairing(request, {"uid": "user-1"}))
     assert len(issued["code"]) == 16
     assert stored["code_hash"] != issued["code"]
-    redeemed = asyncio.run(pairing.redeem_pairing(pairing.PairCode(code=issued["code"])))
+    redeemed = asyncio.run(pairing.redeem_pairing(pairing.PairCode(code=issued["code"]), request))
     assert redeemed["custom_token"] == "firebase-custom-token"
     with pytest.raises(HTTPException) as replay:
-        asyncio.run(pairing.redeem_pairing(pairing.PairCode(code=issued["code"])))
+        asyncio.run(pairing.redeem_pairing(pairing.PairCode(code=issued["code"]), request))
     assert replay.value.status_code == 400
 
 
 def test_widget_requires_firebase_web_key_before_consuming_code(monkeypatch):
     monkeypatch.setenv("EXTENSION_PAIRING_HMAC_KEY", "k" * 40)
     monkeypatch.delenv("FIREBASE_WEB_API_KEY", raising=False)
+    async def no_limits(*args, **kwargs): return None
+    monkeypatch.setattr(pairing, "enforce_limits", no_limits)
+    request = Request({"type": "http", "method": "POST", "path": "/", "headers": [],
+                       "query_string": b"", "server": ("test", 80), "client": ("test", 1),
+                       "scheme": "http", "http_version": "1.1"})
     with pytest.raises(HTTPException) as error:
-        asyncio.run(pairing.redeem_pairing(pairing.PairCode(code="A" * 16, client="widget")))
+        asyncio.run(pairing.redeem_pairing(pairing.PairCode(code="A" * 16, client="widget"), request))
     assert error.value.status_code == 503

@@ -10,10 +10,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
-  deleteUser,
   getIdToken,
   onAuthStateChanged,
-  sendEmailVerification,
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
@@ -28,8 +26,6 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
-  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -50,7 +46,9 @@ const BACKEND_URL      = import.meta.env.VITE_BACKEND_URL || '';
 const FETCH_TIMEOUT_MS = 15000;
 const HEALTH_POLL_MS   = 30000;
 const PROMPT_HISTORY_LIMIT = 50;
-const INACTIVITY_TIMEOUT_MS = 60 * 1000;
+const configuredInactivityMs = Number(import.meta.env.VITE_INACTIVITY_TIMEOUT_MS);
+const INACTIVITY_TIMEOUT_MS = Number.isFinite(configuredInactivityMs) && configuredInactivityMs >= 60_000
+  ? Math.min(configuredInactivityMs, 24 * 60 * 60 * 1000) : 30 * 60 * 1000;
 const MINIMUM_AGE = 18;
 const AUTH_FAILURE_REPLY = 'Your session could not be authorized. Sign in again or contact an administrator.';
 
@@ -148,13 +146,14 @@ function isValidEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i.test(value.trim());
 }
 
-async function sendSignupOtp(email) {
+async function sendSignupOtp(user, profile) {
   let response;
   try {
+    const token = await getIdToken(user);
     response = await fetch(`${BACKEND_URL}/api/auth/otp/start`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(profile),
     });
   } catch {
     throw new Error('Unable to reach the signup service. Please retry in a moment.');
@@ -163,6 +162,7 @@ async function sendSignupOtp(email) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(detail.detail || 'Unable to send verification code.');
   }
+  return response.json();
 }
 
 function isValidFullName(value) {
@@ -428,10 +428,21 @@ function LoginScreen({ authNotice = '' }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [otpEmail, setOtpEmail] = useState('');
+  const [otpEmail, setOtpEmail] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem('assistflow-registration'))?.email || ''; } catch { return ''; }
+  });
   const [otpInput, setOtpInput] = useState('');
   const [recoveryEmail, setRecoveryEmail] = useState('');
-  const otpChallenge = useRef(null);
+  const [recoveryChallengeId, setRecoveryChallengeId] = useState('');
+  const [recoveryToken, setRecoveryToken] = useState('');
+  const [newRecoveryPassword, setNewRecoveryPassword] = useState('');
+  const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState('');
+  const otpChallenge = useRef((() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('assistflow-registration'));
+      return saved?.email && saved?.uid && saved?.challengeId ? saved : null;
+    } catch { return null; }
+  })());
   const isSignUp = mode === 'signup';
   const isForgotPassword = mode === 'forgot';
   const maximumBirthDate = getMaximumBirthDate();
@@ -450,25 +461,44 @@ function LoginScreen({ authNotice = '' }) {
       return;
     }
     if (isForgotPassword) {
+      if (recoveryToken && !isValidPassword(newRecoveryPassword)) {
+        setError('Password must be 8–16 characters and include uppercase, lowercase, number, and special character.');
+        return;
+      }
+      if (recoveryToken && newRecoveryPassword !== confirmRecoveryPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
       setError('');
       setNotice('');
       setIsSubmitting(true);
       try {
-        const response = await fetch(`${BACKEND_URL}/api/auth/recovery/${recoveryEmail ? 'complete' : 'start'}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(recoveryEmail
-            ? { email: recoveryEmail, code: otpInput.trim() }
-            : { email: trimmedEmail }),
+        const route = recoveryToken ? 'password' : recoveryEmail ? 'complete' : 'start';
+        const payload = recoveryToken
+          ? { reset_token: recoveryToken, new_password: newRecoveryPassword }
+          : recoveryEmail
+            ? { email: recoveryEmail, challenge_id: recoveryChallengeId, code: otpInput.trim() }
+            : { email: trimmedEmail };
+        const response = await fetch(`${BACKEND_URL}/api/auth/recovery/${route}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
         });
         if (!response.ok) {
           const detail = await response.json().catch(() => ({}));
           throw new Error(detail.detail || 'Unable to complete password recovery.');
         }
-        if (recoveryEmail) {
-          setMode('login'); setRecoveryEmail(''); setOtpInput('');
-          setNotice('If this account is eligible, a Firebase password reset link has been sent.');
+        const result = await response.json().catch(() => ({}));
+        if (recoveryToken) {
+          if (auth.currentUser) await signOut(auth);
+          setMode('login'); setRecoveryEmail(''); setRecoveryChallengeId(''); setRecoveryToken('');
+          setOtpInput(''); setNewRecoveryPassword(''); setConfirmRecoveryPassword('');
+          setNotice('Password updated. Sign in with your new password.');
+        } else if (recoveryEmail) {
+          setRecoveryToken(result.reset_token || '');
+          setOtpInput('');
+          setNotice('If this account is eligible, the code was accepted. Set your new password below.');
         } else {
           setRecoveryEmail(trimmedEmail.toLowerCase());
+          setRecoveryChallengeId(result.challenge_id || '');
           setOtpInput('');
           setNotice('If this account is eligible, a recovery code has been sent.');
         }
@@ -522,101 +552,89 @@ function LoginScreen({ authNotice = '' }) {
       return;
     }
 
-    if (isSignUp) {
-      const normalizedEmail = trimmedEmail.toLowerCase();
-      if (otpChallenge.current?.email !== normalizedEmail) otpChallenge.current = null;
-      if (!otpChallenge.current) {
-        setError('');
-        setNotice('');
-        setIsSubmitting(true);
-        try {
-          await sendSignupOtp(trimmedEmail);
-          otpChallenge.current = { email: normalizedEmail };
+    setError('');
+    setNotice('');
+    setIsSubmitting(true);
+    const normalizedEmail = trimmedEmail.toLowerCase();
+    const currentChallenge = otpChallenge.current?.email === normalizedEmail ? otpChallenge.current : null;
+    if (isSignUp || currentChallenge) {
+      try {
+        await setRememberMe(rememberMe);
+        let user = auth.currentUser?.email?.toLowerCase() === normalizedEmail ? auth.currentUser : null;
+        if (!user) {
+          try {
+            user = (await createUserWithEmailAndPassword(auth, trimmedEmail, password)).user;
+          } catch (createError) {
+            if (createError.code !== 'auth/email-already-in-use') throw createError;
+            user = (await signInWithEmailAndPassword(auth, trimmedEmail, password)).user;
+          }
+        }
+        const profile = {
+          email: normalizedEmail,
+          full_name: fullName.trim(),
+          phone_number: phone.trim(),
+          birthday,
+          address: address.trim(),
+          requested_access_type: accessType,
+        };
+        if (!currentChallenge) {
+          const started = await sendSignupOtp(user, profile);
+          otpChallenge.current = { email: normalizedEmail, uid: user.uid,
+            challengeId: started.challenge_id, requestedAccessType: started.requested_access_type || accessType };
+          sessionStorage.setItem('assistflow-registration', JSON.stringify(otpChallenge.current));
           setOtpEmail(normalizedEmail);
           setOtpInput('');
-          setNotice(`A verification code was sent to ${trimmedEmail}.`);
-        } catch (otpError) {
-          setError(otpError.message);
-        } finally {
-          setIsSubmitting(false);
+          setNotice(`A verification code was accepted for delivery to ${trimmedEmail}.`);
+          return;
         }
-        return;
-      }
-      setIsSubmitting(true);
-      try {
+        const registrationToken = await getIdToken(user);
         const verification = await fetch(`${BACKEND_URL}/api/auth/otp/verify`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: normalizedEmail, code: otpInput.trim() }),
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${registrationToken}` },
+          body: JSON.stringify({ challenge_id: currentChallenge.challengeId, code: otpInput.trim() }),
         });
         if (!verification.ok) {
           const detail = await verification.json().catch(() => ({}));
           throw new Error(detail.detail || 'Unable to verify code.');
         }
-      } catch (otpError) {
-        setError(otpError.message);
-        setIsSubmitting(false);
-        return;
-      }
-      otpChallenge.current = null;
-      setOtpEmail('');
-      setOtpInput('');
-    }
-
-    setError('');
-    setNotice('');
-    setIsSubmitting(true);
-    if (isSignUp) {
-      let createdUser = null;
-      let profileSaved = false;
-      try {
-        const credential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
-        createdUser = credential.user;
-        await setDoc(doc(db, 'users', createdUser.uid), {
-          email: createdUser.email,
-          username: createdUser.email,
-          full_name: fullName.trim(),
-          phone_number: phone.trim(),
-          birthday: Timestamp.fromDate(new Date(`${birthday}T00:00:00.000Z`)),
-          address: address.trim(),
-          access_type: 'User',
-          role: 'User',
-          otp_verified: false,
-          avatar_url: null,
-          created_at: serverTimestamp(),
-          updated_at: serverTimestamp(),
-        });
-        profileSaved = true;
-        await sendEmailVerification(createdUser, { url: window.location.origin });
-        const registrationToken = await getIdToken(createdUser);
         const completion = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
           method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${registrationToken}` },
-          body: JSON.stringify({ requested_access_type: accessType }),
+          body: JSON.stringify({ challenge_id: currentChallenge.challengeId,
+            requested_access_type: currentChallenge.requestedAccessType || accessType }),
         });
-        if (!completion.ok) throw new Error('Account created, but email code completion failed. Contact support.');
-        setNotice(accessType === 'User'
-          ? 'Account created. Check your email and click Firebase’s verification link, then sign in.'
-          : `Account created as a User. Your ${accessType} access request is pending administrator approval. Check your email and click Firebase’s verification link, then sign in.`);
-        setPassword('');
-        setConfirmPassword('');
-      } catch (signUpError) {
-        if (createdUser && !profileSaved) await deleteUser(createdUser).catch(() => {});
-        const code = signUpError.code || '';
-        setError(profileSaved
-          ? signUpError.message
-          : code === 'auth/email-already-in-use'
-            ? 'Email already registered. Please use a different email address or reset your password.'
-            : signUpError.message);
+        if (!completion.ok) {
+          const detail = await completion.json().catch(() => ({}));
+          throw new Error(detail.detail || 'Code verified; account finalization can be retried.');
+        }
+        await user.reload();
+        await getIdToken(user, true);
+        sessionStorage.removeItem('assistflow-registration');
+        otpChallenge.current = null;
+        setOtpEmail(''); setOtpInput('');
+        await setRememberMe(rememberMe);
+        await signOut(auth);
+        await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        setNotice(currentChallenge.requestedAccessType === 'User'
+          ? 'Registration complete. Your account is now verified.'
+          : `Registration complete as User. Your ${currentChallenge.requestedAccessType} access request was recorded.`);
+        setPassword(''); setConfirmPassword('');
+      } catch (registrationError) {
+        setError(registrationError.code === 'auth/too-many-requests'
+          ? 'Too many attempts. Please wait and retry.' : registrationError.message || 'Registration could not be completed.');
       } finally {
-        if (createdUser && auth.currentUser) await signOut(auth).catch(() => {});
+        setIsSubmitting(false);
       }
+      return;
     } else {
       try {
         await setRememberMe(rememberMe);
         const credential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
         if (!credential.user.emailVerified) {
-          await sendEmailVerification(credential.user, { url: window.location.origin }).catch(() => {});
-          await signOut(auth);
-          setError('Please verify your email before signing in. A new verification link was sent if available.');
+          const started = await sendSignupOtp(credential.user, { email: normalizedEmail, requested_access_type: 'User' });
+          otpChallenge.current = { email: normalizedEmail, uid: credential.user.uid,
+            challengeId: started.challenge_id, requestedAccessType: started.requested_access_type || 'User' };
+          sessionStorage.setItem('assistflow-registration', JSON.stringify(otpChallenge.current));
+          setOtpEmail(normalizedEmail);
+          setNotice('Enter the verification code sent to your email to finish registration.');
         }
       } catch (signInError) {
         setError(signInError.code === 'auth/too-many-requests'
@@ -639,10 +657,8 @@ function LoginScreen({ authNotice = '' }) {
     setPhone('');
     setBirthday('');
     setAddress('');
-    otpChallenge.current = null;
-    setOtpEmail('');
-    setOtpInput('');
     setRecoveryEmail('');
+    setRecoveryChallengeId(''); setRecoveryToken(''); setNewRecoveryPassword(''); setConfirmRecoveryPassword('');
     setAccessType('User');
   };
 
@@ -652,10 +668,8 @@ function LoginScreen({ authNotice = '' }) {
     setNotice('');
     setPassword('');
     setConfirmPassword('');
-    otpChallenge.current = null;
-    setOtpEmail('');
-    setOtpInput('');
     setRecoveryEmail('');
+    setRecoveryChallengeId(''); setRecoveryToken(''); setNewRecoveryPassword(''); setConfirmRecoveryPassword('');
   };
 
   return (
@@ -735,10 +749,9 @@ function LoginScreen({ authNotice = '' }) {
                   rows="3"
                 />
                 <label htmlFor="login-access-type">Access type</label>
-                <select id="login-access-type" value={accessType} onChange={event => {
+                <select id="login-access-type" value={accessType} disabled={!!otpChallenge.current} onChange={event => {
                   setAccessType(event.target.value);
                   setError('');
-                  otpChallenge.current = null; setOtpEmail(''); setOtpInput('');
                 }}>
                   <option value="User">User</option>
                   <option value="Admin">Admin (access request)</option>
@@ -756,23 +769,18 @@ function LoginScreen({ authNotice = '' }) {
               onChange={event => {
                 const nextEmail = event.target.value;
                 setEmail(nextEmail);
-                if (otpChallenge.current && nextEmail.trim().toLowerCase() !== otpChallenge.current.email) {
-                  otpChallenge.current = null;
-                  setOtpEmail('');
-                  setOtpInput('');
-                }
               }}
               autoComplete="email"
               placeholder="you@company.com"
               autoFocus={!isSignUp}
             />
-            {isForgotPassword && recoveryEmail && <>
+            {isForgotPassword && recoveryEmail && !recoveryToken && <>
               <label htmlFor="recovery-otp">Recovery code</label>
               <input id="recovery-otp" type="text" inputMode="numeric" autoComplete="one-time-code"
                 pattern="[0-9]{6}" maxLength="6" required autoFocus
                 value={otpInput} onChange={event => setOtpInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder="6-digit code" />
-              <p className="login-field-hint">The code expires in 10 minutes.</p>
+              <p className="login-field-hint">The code expires in 15 minutes.</p>
               <button className="login-email-action" type="button" disabled={isSubmitting}
                 onClick={async () => {
                   setError(''); setIsSubmitting(true);
@@ -785,10 +793,21 @@ function LoginScreen({ authNotice = '' }) {
                       const detail = await response.json().catch(() => ({}));
                       throw new Error(detail.detail || 'Unable to resend recovery code.');
                     }
+                    const result = await response.json().catch(() => ({}));
+                    setRecoveryChallengeId(result.challenge_id || '');
                     setOtpInput(''); setNotice('If this account is eligible, a new code has been sent.');
                   } catch (resetError) { setError(resetError.message); }
                   finally { setIsSubmitting(false); }
                 }}>Resend recovery code</button>
+            </>}
+            {isForgotPassword && recoveryToken && <>
+              <PasswordField id="new-recovery-password" label="New password" value={newRecoveryPassword}
+                onChange={event => setNewRecoveryPassword(event.target.value)} autoComplete="new-password"
+                placeholder="Enter your new password" />
+              <PasswordRequirements password={newRecoveryPassword} />
+              <PasswordField id="confirm-recovery-password" label="Confirm new password" value={confirmRecoveryPassword}
+                onChange={event => setConfirmRecoveryPassword(event.target.value)} autoComplete="new-password"
+                placeholder="Re-enter your new password" />
             </>}
             {!isForgotPassword && (
               <>
@@ -820,7 +839,7 @@ function LoginScreen({ authNotice = '' }) {
                 )}
               </>
             )}
-            {isSignUp && otpEmail === email.trim().toLowerCase() && (
+            {!isForgotPassword && otpChallenge.current && otpEmail === email.trim().toLowerCase() && (
               <>
                 <label htmlFor="signup-otp">Email verification code</label>
                 <input
@@ -834,7 +853,7 @@ function LoginScreen({ authNotice = '' }) {
                   onChange={event => setOtpInput(event.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="6-digit code"
                 />
-                <p className="login-field-hint">The code expires in 10 minutes. Firebase will also email a verification link after account creation.</p>
+                <p className="login-field-hint">The code expires in 15 minutes. Enter it here to complete registration verification.</p>
                 <button
                   className="login-email-action"
                   type="button"
@@ -843,10 +862,20 @@ function LoginScreen({ authNotice = '' }) {
                     setError('');
                     setIsSubmitting(true);
                     try {
-                      await sendSignupOtp(email.trim());
-                      otpChallenge.current = { email: email.trim().toLowerCase() };
+                      const user = auth.currentUser;
+                      if (!user || user.email?.toLowerCase() !== email.trim().toLowerCase()) {
+                        throw new Error('Sign in with this account to request another verification code.');
+                      }
+                      const started = await sendSignupOtp(user, {
+                        email: email.trim().toLowerCase(),
+                        requested_access_type: otpChallenge.current?.requestedAccessType || accessType,
+                      });
+                      otpChallenge.current = { email: email.trim().toLowerCase(), uid: user.uid,
+                        challengeId: started.challenge_id,
+                        requestedAccessType: started.requested_access_type || otpChallenge.current?.requestedAccessType || accessType };
+                      sessionStorage.setItem('assistflow-registration', JSON.stringify(otpChallenge.current));
                       setOtpInput('');
-                      setNotice(`A new verification code was sent to ${email.trim()}.`);
+                      setNotice(`A new verification code was accepted for delivery to ${email.trim()}.`);
                     } catch (otpError) {
                       setError(otpError.message);
                     } finally {
@@ -861,7 +890,7 @@ function LoginScreen({ authNotice = '' }) {
             {error && <p className="login-error" role="alert">{error}</p>}
             {notice && <p className="login-notice" role="status">{notice}</p>}
             <button className="login-submit" type="submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Please wait…' : isSignUp ? (otpEmail ? 'Verify code & create account' : 'Send verification code') : isForgotPassword ? (recoveryEmail ? 'Verify code & send reset link' : 'Send recovery code') : 'Sign in'}
+              {isSubmitting ? 'Please wait…' : isForgotPassword ? (recoveryToken ? 'Update password' : recoveryEmail ? 'Verify code' : 'Send recovery code') : otpChallenge.current && otpEmail === email.trim().toLowerCase() ? 'Verify code & finish registration' : isSignUp ? 'Create account & send verification code' : 'Sign in'}
             </button>
             {!isSignUp && !isForgotPassword && (
               <>
@@ -1169,7 +1198,6 @@ export default function App() {
         if (nextUser && !nextUser.emailVerified) {
           setSession(null);
           setAuthLoading(false);
-          if (initialAuthState) void signOut(auth).catch(() => {});
           initialAuthState = false;
           return;
         }
@@ -1181,19 +1209,37 @@ export default function App() {
           try {
             response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
           } catch {
-            // Keep signed-in users on local FAQ mode when the backend is offline.
             if (!active || auth.currentUser?.uid !== nextUser.uid) return;
-            setAccountRole('user');
-            setSession(nextUser);
+            let cached;
+            try { cached = JSON.parse(localStorage.getItem('assistflow-offline-auth')); } catch { cached = null; }
+            if (cached?.uid === nextUser.uid && cached.role === 'user' && cached.expiresAt > Date.now()) {
+              setAccountRole('user');
+              setSession(nextUser);
+            } else {
+              setAccountRole(null);
+              setSession(null);
+              setAuthNotice('Unable to verify this account while offline. Reconnect to continue.');
+            }
             return;
           }
           if (response.status === 403) {
             const detail = await response.clone().json().catch(() => ({}));
             if (detail.detail === 'Registration verification is incomplete') {
-              const completed = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
-                method: 'POST', headers: { Authorization: `Bearer ${token}` },
-              });
-              if (completed.ok) response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${token}` } });
+              let registration;
+              try { registration = JSON.parse(sessionStorage.getItem('assistflow-registration')); } catch { registration = null; }
+              if (registration?.uid === nextUser.uid && registration.challengeId) {
+                const completed = await fetch(`${BACKEND_URL}/api/auth/otp/complete`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                  body: JSON.stringify({ challenge_id: registration.challengeId,
+                    requested_access_type: registration.requestedAccessType || 'User' }),
+                });
+                if (completed.ok) {
+                  await nextUser.reload();
+                  const refreshed = await getIdToken(nextUser, true);
+                  response = await fetch(`${BACKEND_URL}/api/me`, { headers: { Authorization: `Bearer ${refreshed}` } });
+                  sessionStorage.removeItem('assistflow-registration');
+                }
+              }
             }
           }
           if (!response.ok) {
@@ -1203,6 +1249,13 @@ export default function App() {
           }
           const identity = await response.json();
           if (!active || auth.currentUser?.uid !== nextUser.uid) return;
+          if (identity.role === 'user') {
+            localStorage.setItem('assistflow-offline-auth', JSON.stringify({
+              uid: nextUser.uid, role: 'user', expiresAt: Date.now() + 30 * 60 * 1000,
+            }));
+          } else {
+            localStorage.removeItem('assistflow-offline-auth');
+          }
           const destination = identity.role === 'superadmin' ? '/superadmin'
             : identity.role === 'admin' ? '/admin' : '/chat';
           setAccountRole(identity.role);
@@ -1212,13 +1265,10 @@ export default function App() {
             window.history.replaceState({}, '', destination);
           }
         } catch (authorizationError) {
-          if (authorizationError.status >= 500) {
-            if (!active || auth.currentUser?.uid !== nextUser.uid) return;
-            setAccountRole('user');
-            setSession(nextUser);
-            return;
-          }
           if (!active || auth.currentUser?.uid !== nextUser.uid) return;
+          if (authorizationError.status === 401 || authorizationError.status === 403) {
+            localStorage.removeItem('assistflow-offline-auth');
+          }
           setAuthNotice(authorizationError.message || 'Unable to verify account permissions.');
           setAccountRole(null);
           setSession(null);
@@ -1539,6 +1589,7 @@ export default function App() {
     historyLoadVersion.current += 1;
     chatRequestVersion.current += 1;
     pendingConversationRef.current = null;
+    localStorage.removeItem('assistflow-offline-auth');
     if (auth) await signOut(auth);
     setMessages([]);
     setFeedbackError('');

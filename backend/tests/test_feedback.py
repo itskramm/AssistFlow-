@@ -9,6 +9,7 @@ from google.api_core.exceptions import AlreadyExists
 
 from app.api.routes.admin import list_feedback
 from app.api.routes.chat import ChatRequest, FeedbackRequest, chat, feedback
+from app.api.routes import chat as chat_module
 from app.api import auth as authz
 from app.main import app
 from app.services import feedback as ratings
@@ -66,6 +67,8 @@ def test_feedback_token_is_bound_to_account_and_expires(monkeypatch):
 
 def test_chat_preserves_reply_and_issues_feedback_token_when_configured(monkeypatch):
     monkeypatch.setenv("FEEDBACK_HMAC_KEY", "f" * 40)
+    async def no_limits(*args, **kwargs): return None
+    monkeypatch.setattr(chat_module, "enforce_limits", no_limits)
 
     class ChatService:
         async def process_message(self, message, page_context, conversation):

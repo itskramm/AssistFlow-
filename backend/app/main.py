@@ -11,11 +11,16 @@ Lifecycle:
 """
 
 from contextlib import asynccontextmanager
+import asyncio
+import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.middleware import RequestLoggingMiddleware
+from app.api.middleware import RequestBodyLimitMiddleware, RequestLoggingMiddleware
 from app.api.routes.chat import router as chat_router
 from app.api.routes.admin import router as admin_router
 from app.api.routes.otp import router as otp_router
@@ -32,6 +37,7 @@ async def lifespan(app: FastAPI):
     # --- Startup ---
     setup_logging(level=LOG_LEVEL)
     app.state.chat_service = ChatService()
+    app.state.ai_semaphore = asyncio.Semaphore(max(1, int(os.getenv("AI_MAX_CONCURRENT_REQUESTS", "8"))))
     yield
     # --- Shutdown — nothing to close explicitly ---
 
@@ -44,6 +50,7 @@ app = FastAPI(
 
 # Request/response logger — must be added before CORSMiddleware so latency
 # includes the full round-trip, not just post-CORS processing.
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 
 app.add_middleware(
@@ -53,6 +60,38 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException):
+    request_id = getattr(request.state, "request_id", "")
+    detail = exc.detail if isinstance(exc.detail, str) and exc.status_code < 500 else "Request could not be completed"
+    response = JSONResponse(status_code=exc.status_code,
+                            content={"detail": detail, "request_id": request_id},
+                            headers=exc.headers)
+    if request_id:
+        response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    request_id = getattr(request.state, "request_id", "")
+    response = JSONResponse(status_code=422,
+                            content={"detail": "Invalid request data", "request_id": request_id})
+    if request_id:
+        response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.exception_handler(Exception)
+async def internal_error(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", "")
+    response = JSONResponse(status_code=500,
+                            content={"detail": "Internal service error", "request_id": request_id})
+    if request_id:
+        response.headers["X-Request-ID"] = request_id
+    return response
 
 app.include_router(chat_router)
 app.include_router(admin_router)
