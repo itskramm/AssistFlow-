@@ -215,6 +215,7 @@ def ai_analytics(request: Request, days: int = 30, source: str | None = None,
     total_requests = sum(value for value in (day_value(row) for row in rows.values()) if isinstance(value, (int, float)))
     successful_ai = sum(row.get("successful_ai", 0) for row in rows.values())
     accepted = sum(row.get("accepted_requests", row.get("requests", 0)) for row in rows.values())
+    period_accepted = accepted
     failures = sum(row.get("failed", 0) for row in rows.values())
     if source:
         total_requests = source_counts[source]
@@ -236,7 +237,7 @@ def ai_analytics(request: Request, days: int = 30, source: str | None = None,
             "totals": {"requests": total_requests, "accepted": accepted,
                        "successful_ai": successful_ai, "failed": failures,
                        "ai_success_rate": round(100 * successful_ai / accepted, 1) if accepted else None,
-                       "offline_fallback_rate": round(100 * (source_counts["offline-cache"] + source_counts["fallback"]) / accepted, 1) if accepted else None,
+                       "offline_fallback_rate": round(100 * (source_counts["offline-cache"] + source_counts["fallback"]) / period_accepted, 1) if period_accepted else None,
                        "average_latency_ms": round(latency_sum / latency_count, 1) if latency_count else None,
                        "median_latency_upper_bound_ms": latency_percentile(0.5),
                        "p95_latency_upper_bound_ms": latency_percentile(0.95),

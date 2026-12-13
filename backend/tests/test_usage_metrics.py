@@ -169,6 +169,7 @@ def test_ai_analytics_uses_aggregates_and_separates_sources():
     assert result["totals"]["requests"] == 5
     assert result["totals"]["successful_ai"] == 3
     assert result["totals"]["ai_success_rate"] == 60.0
+    assert result["totals"]["offline_fallback_rate"] == 20.0
     assert result["totals"]["positive_feedback_rate"] == 50.0
     assert result["response_sources"]["offline-cache"] == 1
     assert result["requests_by_day"][0]["schema_v2"] is True
