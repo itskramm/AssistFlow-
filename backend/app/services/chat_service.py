@@ -380,6 +380,8 @@ class ChatService:
 
         start = time.perf_counter()
         sources: list[str] = []
+        retrieval_latency_ms = None
+        generation_latency_ms = None
         conversation = redact_conversation(conversation)
         page_context = redact_page_context(page_context)
 
@@ -406,12 +408,15 @@ class ChatService:
                     conversation,
                     page_context,
                 )
+                phase_start = time.perf_counter()
                 context_chunks, sources = await asyncio.to_thread(self._retrieve, retrieval_query)
+                retrieval_latency_ms = round((time.perf_counter() - phase_start) * 1000, 1)
                 response_mode = _response_mode(text, context_chunks, conversation)
                 generation_context = context_chunks if response_mode == "grounded" else []
                 generation_page_context = page_context if response_mode == "grounded" else None
                 generation_conversation = conversation if response_mode == "grounded" else []
                 failure_stage = "provider"
+                phase_start = time.perf_counter()
                 reply = await self._generate_with_retry(
                     text,
                     generation_context,
@@ -419,6 +424,7 @@ class ChatService:
                     generation_conversation,
                     response_mode,
                 )
+                generation_latency_ms = round((time.perf_counter() - phase_start) * 1000, 1)
                 with _provider_health_lock:
                     _provider_health.update(checked_at=time.monotonic(), reachable=True)
                 source = "rag" if response_mode == "grounded" else "general"
@@ -429,6 +435,8 @@ class ChatService:
                     "status": "ok",
                     "source": source,
                     "latency_ms": latency_ms,
+                    "retrieval_latency_ms": retrieval_latency_ms,
+                    "generation_latency_ms": generation_latency_ms,
                     "retrieved_sources": sources,
                 }
             except Exception as exc:
@@ -464,6 +472,8 @@ class ChatService:
             "status": "ok",
             "source": source,
             "latency_ms": latency_ms,
+            "retrieval_latency_ms": retrieval_latency_ms,
+            "generation_latency_ms": generation_latency_ms,
             "fallback_reason": fallback_reason,
             "retrieved_sources": sources,
         }

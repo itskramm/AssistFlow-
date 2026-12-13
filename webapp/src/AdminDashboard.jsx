@@ -11,6 +11,9 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [section, setSection] = useState('Overview');
   const [overview, setOverview] = useState(null);
   const [analytics, setAnalytics] = useState(null);
+  const [knowledgeStats, setKnowledgeStats] = useState(null);
+  const [knowledgeError, setKnowledgeError] = useState('');
+  const [knowledgeLoading, setKnowledgeLoading] = useState(false);
   const [health, setHealth] = useState(null);
   const [overviewError, setOverviewError] = useState('');
   const [healthError, setHealthError] = useState('');
@@ -127,6 +130,14 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     })() : Promise.resolve();
     await Promise.all([overviewTask, healthTask]);
   }, [api, superAdmin, days, section, analyticsSource, analyticsOutcome]);
+
+  const loadKnowledgeStats = useCallback(async () => {
+    setKnowledgeLoading(true); setKnowledgeError('');
+    try { setKnowledgeStats(await api('/api/admin/knowledge-stats')); }
+    catch (e) { setKnowledgeError(e.message || 'Knowledge statistics unavailable.'); }
+    finally { setKnowledgeLoading(false); }
+  }, [api]);
+  useEffect(() => { if (section === 'Knowledge Base') void loadKnowledgeStats(); }, [section, loadKnowledgeStats]);
 
   const loadUsers = useCallback(async (page = null) => {
     setLoading(true); setError('');
@@ -469,6 +480,8 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
             <Metric label="AI success rate" value={analytics.totals?.ai_success_rate == null ? 'No accepted requests' : `${analytics.totals.ai_success_rate}%`} />
             <Metric label="Offline fallback rate (period overall)" value={analytics.totals?.offline_fallback_rate == null ? 'No accepted requests' : `${analytics.totals.offline_fallback_rate}%`} />
             <Metric label="Average backend processing latency (period overall)" value={analytics.totals?.average_latency_ms == null ? 'Unavailable' : `${analytics.totals.average_latency_ms} ms`} />
+            <Metric label="Average retrieval latency" value={analytics.totals?.retrieval?.average_ms == null ? 'Unavailable' : `${analytics.totals.retrieval.average_ms} ms`} />
+            <Metric label="Average generation latency" value={analytics.totals?.generation?.average_ms == null ? 'Unavailable' : `${analytics.totals.generation.average_ms} ms`} />
             <Metric label="Median latency bucket upper bound (overall)" value={analytics.totals?.median_latency_upper_bound_ms == null ? 'Unavailable' : `${analytics.totals.median_latency_upper_bound_ms} ms`} />
             <Metric label="p95 latency bucket upper bound (overall)" value={analytics.totals?.p95_latency_upper_bound_ms == null ? 'Unavailable' : `${analytics.totals.p95_latency_upper_bound_ms} ms`} />
             <Metric label="Positive feedback rate (period overall)" value={analytics.totals?.positive_feedback_rate == null ? 'No verified feedback' : `${analytics.totals.positive_feedback_rate}%`} />
@@ -485,7 +498,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
             <article className="admin-card"><h2>Positive feedback trend</h2><TrendBars rows={analytics.requests_by_day || []} field="positive_feedback" suffix=" ratings" /></article>
             <article className="admin-card"><h2>Negative feedback trend</h2><TrendBars rows={analytics.requests_by_day || []} field="negative_feedback" suffix=" ratings" /></article>
           </div>
-          <p className="admin-note">Latency percentiles are histogram upper bounds. Latency and feedback trends are overall period metrics, even when a source/outcome filter is selected. Browser-local offline telemetry and common support categories are unavailable. Positive feedback measures satisfaction, not answer accuracy.</p>
+          <p className="admin-note">End-to-end means ChatService processing time, not HTTP or browser-observed time. Retrieval and generation are independently timed for successful online pipeline stages only. Latency percentiles are histogram upper bounds. Latency and feedback trends are overall period metrics, even when a source/outcome filter is selected. Browser-local offline telemetry and common support categories are unavailable. Positive feedback measures satisfaction, not answer accuracy.</p>
         </section>}
         {overview && section === 'Overview' && (superAdmin ? <div className="admin-grid">
           <Metric label="Firestore profiles" value={overview.accounts?.firestore_profiles} />
@@ -529,7 +542,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
           <Metric label="Median latency bucket upper bound" value={overview.ai?.median_latency_upper_bound_ms == null ? 'Unavailable' : `${overview.ai.median_latency_upper_bound_ms} ms`} />
           <Metric label="p95 latency bucket upper bound" value={overview.ai?.p95_latency_upper_bound_ms == null ? 'Unavailable' : `${overview.ai.p95_latency_upper_bound_ms} ms`} />
-          <p className="admin-note">Account figures count Firestore profiles, not Firebase Auth accounts. Verified means server-recorded Firebase email verification and completed OTP. Activity tracking starts when this version is deployed and users return; it has no historical coverage. AI counts cover {overview.window?.start} through {overview.window?.end} UTC; {overview.metric_completeness?.schema_v2_days || 0} of {overview.window?.days} days use schema v2 atomic request events. Exhausted write failures are visible only in the running process health evidence. Positive feedback is satisfaction, not AI accuracy.</p>
+          <p className="admin-note">Account figures count Firestore profiles, not Firebase Auth accounts. Verified means server-recorded Firebase email verification and completed OTP. Activity tracking starts when this version is deployed and users return; it has no historical coverage. AI counts cover {overview.window?.start} through {overview.window?.end} UTC; {overview.metric_completeness?.schema_v2_days || 0} of {overview.window?.days} days use schema v2 atomic request events. Pending local metric events: {overview.metric_completeness?.outbox?.pending_events ?? 'unavailable'}; cross-restart recovery requires a persistent outbox path. Positive feedback is satisfaction, not AI accuracy.</p>
           </div>
           {overview.ai?.requests != null && <section className="admin-chart" aria-label="Accepted chatbot requests by day"><h2>Accepted chatbot requests by day</h2><div className="admin-bars">
             {overview.requests_by_day.map(row => <div key={row.date}
@@ -611,6 +624,18 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
         </div> : <div className="admin-state">No announcements yet.</div>}
         {announcementCursor && <button className="admin-next" onClick={() => loadAnnouncements(announcementCursor)}>Next page</button>}
       </section>}
+      {!loading && section === 'Knowledge Base' && <section className="admin-grid">
+        {knowledgeError && <div className="admin-alert" role="alert">{knowledgeStats ? `Showing saved data. Refresh failed: ${knowledgeError}` : knowledgeError}</div>}
+        {knowledgeLoading && !knowledgeStats && <div className="admin-state" role="status">Loading knowledge index…</div>}
+        {knowledgeStats && <>
+          <Metric label="Active Chroma collection" value={knowledgeStats.active_collection} />
+          <Metric label="Indexed chunks" value={knowledgeStats.indexed_chunks} />
+          <Metric label="Indexed documents" value={knowledgeStats.documents ?? 'Unavailable'} />
+          <article className="admin-card"><h2>Index availability</h2><p>{knowledgeStats.availability}</p><small>{knowledgeStats.document_count_reason}</small><p>Measured {new Date(knowledgeStats.measured_at).toLocaleString()}</p></article>
+        </>}
+        <p className="admin-note">Chunk count is read from the active Chroma collection. Document count, draft/published state, indexing jobs, and categories are unavailable because the current ingestion pipeline does not persist trusted document-level metadata. The active collection is not modified by this view.</p>
+        <button type="button" onClick={() => void loadKnowledgeStats()} disabled={knowledgeLoading}>{knowledgeLoading ? 'Refreshing…' : 'Refresh knowledge statistics'}</button>
+      </section>}
       {!loading && section === 'Reports' && <section className="admin-users">
         <p className="admin-note">Reports use UTC date boundaries and bounded 90-day queries. User reports are aggregate only. Feedback exports omit prompts and replies; Administrative Activity is Super Admin restricted.</p>
         <form className="admin-search admin-feedback-filters" onSubmit={event => { event.preventDefault(); void exportReport(); }}>
@@ -635,7 +660,8 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <Metric label="Negative verified ratings (period)" value={feedbackSummary.negative} />
           <Metric label="Total verified ratings (period)" value={feedbackSummary.total_verified_ratings} />
           <Metric label="Positive feedback rate (period)" value={feedbackSummary.positive_rate == null ? 'No verified feedback' : `${feedbackSummary.positive_rate}%`} />
-          <p className="admin-note">Summary covers the whole selected UTC date range, independent of table filters. Response-source feedback breakdown is unavailable because source-specific rating counters are not recorded.</p>
+          <article className="admin-card"><h2>Ratings by response source</h2>{Object.entries(feedbackSummary.response_source_breakdown || {}).map(([source, ratings]) => <p key={source}>{source.replaceAll('_', ' ')}: {ratings.positive} positive, {ratings.negative} negative</p>)}</article>
+          <p className="admin-note">Summary covers the whole selected UTC date range, independent of table filters. Source breakdown covers ratings recorded after the source counters were deployed; historical source attribution is incomplete. Feedback measures satisfaction, not answer accuracy.</p>
         </div>}
         <form className="admin-search admin-feedback-filters" onSubmit={event => {
           event.preventDefault();

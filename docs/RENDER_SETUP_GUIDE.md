@@ -133,6 +133,7 @@ Click **"Create Web Service"**
 | `CHROMA_PERSIST_DIR` | `data/chroma` | ChromaDB storage path |
 | `KNOWLEDGE_DIR` | `data/knowledge` | Knowledge base location |
 | `OFFLINE_DB_PATH` | `data/offline_cache/offline.db` | Offline cache database |
+| `METRICS_OUTBOX_PATH` | A path on the persistent disk, e.g. `/var/data/assistflow/metrics-outbox.sqlite3` | Durable retry queue for failed usage-metric writes. Mount a persistent disk at the parent path; the default beside `OFFLINE_DB_PATH` is only restart-safe when that location is persistent. |
 | `PYTHON_VERSION` | `3.11.0` | Python runtime version |
 
 4. Click **"Save Changes"**

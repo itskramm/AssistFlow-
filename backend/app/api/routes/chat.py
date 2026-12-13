@@ -167,7 +167,9 @@ async def chat(request: ChatRequest, req: Request,
     await run_in_threadpool(record_usage, req.state.firestore,
         request_id=getattr(req.state, "request_id", None), source=result.get("source"),
         latency_ms=result.get("latency_ms"), outcome=result_outcome,
-        failure_cause=result.get("fallback_reason"))
+        failure_cause=result.get("fallback_reason"),
+        retrieval_latency_ms=result.get("retrieval_latency_ms"),
+        generation_latency_ms=result.get("generation_latency_ms"))
     token = (issue_feedback_token(identity["uid"], result["source"])
              if result.get("status") == "ok" and isinstance(result.get("source"), str) else None)
     if token:

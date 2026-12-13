@@ -54,8 +54,12 @@ def record_feedback(db, uid, token_data, rating):
     batch = db.batch()
     batch.create(ref, {"uid": uid, "rating": rating, "source": token_data["source"],
                        "created_at": firestore.SERVER_TIMESTAMP})
-    batch.set(metric, {"verified_positive_feedback" if rating == 1 else "verified_negative_feedback": firestore.Increment(1),
-                       "updated_at": firestore.SERVER_TIMESTAMP}, merge=True)
+    source = token_data.get("source")
+    safe_source = source if source in {"rag", "general", "offline-cache", "fallback", "help", "scope"} else "other"
+    metric_fields = {"verified_positive_feedback" if rating == 1 else "verified_negative_feedback": firestore.Increment(1),
+                     f"feedback_source_{safe_source.replace('-', '_')}_{'positive' if rating == 1 else 'negative'}": firestore.Increment(1),
+                     "updated_at": firestore.SERVER_TIMESTAMP}
+    batch.set(metric, metric_fields, merge=True)
     try:
         batch.commit()
         return True, rating

@@ -50,11 +50,14 @@ class MetricsBatch:
 
 def test_recorded_metrics_have_no_prompt_or_reply():
     db = MetricsDB()
-    assert record_usage(db, request_id="req-1", source="rag", latency_ms=120) is True
+    assert record_usage(db, request_id="req-1", source="rag", latency_ms=120,
+                        retrieval_latency_ms=20, generation_latency_ms=90) is True
     day = datetime.now(timezone.utc).date().isoformat()
     fields = db.metrics[day]
     assert {"requests", "accepted_requests", "successful_ai", "latency_sum_ms",
+            "retrieval_latency_sum_ms", "generation_latency_sum_ms",
             "latency_count", "latency_le_250ms", "source_rag"} <= fields.keys()
+    assert db.events["req-1"]["retrieval_latency_ms"] == 20
     assert not {"prompt", "reply", "uid", "message"} & db.events["req-1"].keys()
 
 
@@ -74,12 +77,29 @@ def test_usage_write_retries_transient_failure(monkeypatch):
     assert len(db.events) == 1
 
 
-def test_usage_write_returns_incomplete_after_bounded_failures(monkeypatch, caplog):
+def test_usage_write_returns_incomplete_after_bounded_failures(monkeypatch, caplog, tmp_path):
+    import app.services.usage_metrics as metrics
+    monkeypatch.setattr(metrics, "OUTBOX_PATH", str(tmp_path / "usage.sqlite3"))
     db = MetricsDB(failures=10)
     monkeypatch.setattr("app.services.usage_metrics.time.sleep", lambda _seconds: None)
     assert not record_usage(db, request_id="req-outage", source="rag")
     assert db.events == {}
+    assert metrics.outbox_health()["pending_events"] == 1
     assert "usage_event_write_failed" in caplog.text
+
+
+def test_outbox_recovers_durably_and_replay_is_idempotent(monkeypatch, tmp_path):
+    import app.services.usage_metrics as metrics
+    monkeypatch.setattr(metrics, "OUTBOX_PATH", str(tmp_path / "usage.sqlite3"))
+    monkeypatch.setattr("app.services.usage_metrics.time.sleep", lambda _seconds: None)
+    unavailable = MetricsDB(failures=3)
+    assert not record_usage(unavailable, request_id="req-recover", source="general", latency_ms=55)
+    assert metrics.outbox_health()["pending_events"] == 1
+    recovered = MetricsDB()
+    metrics.flush_pending(recovered, limit=1)
+    assert metrics.outbox_health()["pending_events"] == 0
+    metrics.flush_pending(recovered, limit=1)
+    assert recovered.metrics[datetime.now(timezone.utc).date().isoformat()]["requests"] == 1
 
 
 def test_overview_uses_recorded_daily_counts():

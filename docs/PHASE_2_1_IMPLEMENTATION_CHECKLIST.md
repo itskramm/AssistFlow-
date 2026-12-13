@@ -24,12 +24,12 @@ Branch: `optimization/phase-2.1-dashboard-data`.
 - [x] Restrict regular administrator user listing to regular accounts; add role/status filtering, administrator-only listing, appointment date, verification, login, and activity fields.
 - [x] Add evidence-based health probes for FastAPI, authenticated Firebase Auth, Firestore, recent Gemini outcomes, Chroma, SQLite, EmailJS configuration, Vercel request evidence, and the metrics recorder.
 - [x] Add normalized email/name prefix fields for new registrations, case-insensitive prefix queries, Firestore indexes, and a bounded, cursor-driven legacy-field backfill script.
-- [ ] Implement durable replay after all bounded metric writes fail. Successful writes are atomic and survive restart; exhausted failures are currently visible only in process-local health evidence.
-- [ ] Split retrieval, generation, end-to-end HTTP, and client-observed latency; current latency is backend chat-service processing time only.
+- [x] Add a SQLite outbox for events exhausted after Firestore retries, one-record bounded recovery on subsequent requests, and outbox health evidence. Restart durability requires the outbox path to use persistent deployment storage.
+- [x] Split retrieval and generation timings from ChatService processing latency; HTTP end-to-end and browser-observed latency remain uninstrumented.
 - [x] Add verified feedback date/rating/source/exact-UID filters, totals, cursor pagination, and bounded authorized CSV export.
 - [x] Connect bounded user, AI usage, latency, feedback, offline, and Super Admin activity CSV/print reports; knowledge exports state unavailable metadata.
-- [ ] Add feedback source breakdown counters; current source-level feedback totals are unavailable.
-- [ ] Connect knowledge-base document/job metrics and authorized document management.
+- [x] Add source-specific positive/negative verified feedback counters in the idempotent rating batch and expose source totals; legacy ratings remain unclassified.
+- [x] Connect measured active Chroma collection and indexed chunk count; document/job metadata and document-management actions remain unavailable in the current ingestion pipeline.
 - [ ] Add audit/security summary dashboards and governance report filters/exports.
 - [ ] Run the normalized search-field backfill against the authorized Firebase project; legacy profiles without those fields will not match until it is run.
 - [ ] Firestore cost/read/write and chatbot latency benchmarks.
@@ -38,7 +38,7 @@ Branch: `optimization/phase-2.1-dashboard-data`.
 - [ ] Emulator-backed and controlled metric reconciliation tests.
 - [ ] Local and production integration checks (only where credentials/access permit).
 
-Verification so far: backend `72 passed, 2 skipped`; frontend `5 passed`; frontend production build succeeds with the existing large-bundle warning; Firestore indexes JSON parses; `git diff --check` passes.
+Verification so far: backend `73 passed, 2 skipped`; frontend `5 passed`; frontend production build succeeds with the existing large-bundle warning; Firestore indexes JSON parses; `git diff --check` passes.
 No emulator-backed, live deployment, controlled metric reconciliation, or performance benchmark has been performed.
 
 ## Known scope limits to verify before merge
@@ -47,12 +47,14 @@ This repository snapshot has no newer remote implementation beyond the audited
 commit. Firebase Auth account totals remain unavailable because no bounded
 trusted Auth aggregate exists. Activity metrics begin only after the new
 heartbeat is deployed and users return. The Firestore event and daily aggregate
-are atomic when stored, but a total Firestore outage after retries cannot be
-replayed after restart; the failure signal is process-local. Latency percentiles
-are histogram upper bounds for chat-service processing time, not retrieval,
-generation, full HTTP, or browser latency. Legacy daily aggregates remain
+are atomic when stored. Exhausted writes enter a local SQLite outbox and are
+retried one at a time during later usage writes; restart durability depends on
+mounting `METRICS_OUTBOX_PATH` (or the adjacent default) on persistent storage.
+Latency percentiles are histogram upper bounds; retrieval and generation
+measurements are separate, while full HTTP and browser latency remain
+unavailable. Legacy daily aggregates remain
 incomplete. New name/email prefix searches are case-normalized, but legacy
 profiles require the provided bounded backfill script before they are searchable
-with those fields. Knowledge metrics/management, feedback source breakdowns,
+with those fields. Knowledge document/job management, feedback source breakdowns,
 audit/security summary dashboards, live integrations, controlled reconciliation,
 and performance benchmarks remain outstanding.

@@ -109,6 +109,7 @@ def test_duplicate_feedback_does_not_increment_count_or_change_rating(monkeypatc
     assert db.records[("feedback", payload["id"])]["rating"] == 1
     assert ("usage_metrics", datetime.now(timezone.utc).date().isoformat()) in db.records
     assert "verified_positive_feedback" in db.records[("usage_metrics", datetime.now(timezone.utc).date().isoformat())]
+    assert "feedback_source_rag_positive" in db.records[("usage_metrics", datetime.now(timezone.utc).date().isoformat())]
     assert not {"prompt", "reply", "message"} & db.records[("feedback", payload["id"])].keys()
 
 

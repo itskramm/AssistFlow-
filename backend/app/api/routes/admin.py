@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import _firebase_clients, admin_only, superadmin_only, user_or_admin
 from app.services.activity import record_activity
-from app.services.usage_metrics import recorder_health
+from app.services.usage_metrics import recorder_health, outbox_health
 from app.core.config import CHROMA_DB_PATH, OFFLINE_DB_PATH
 from app.services.chat_service import COLLECTION_NAME
 from app.services.privacy import redact_sensitive
@@ -122,6 +122,23 @@ def overview(request: Request, days: int = 30, identity: dict = Depends(admin_on
            "latency_percentile_sample_count": latency_count,
            "latency_percentiles_available": bool(latency_count and latency_buckets[-1] == latency_count)}
           if rows else {})
+    for phase in ("retrieval", "generation"):
+        sample_count = count_metric(f"{phase}_latency_count")
+        buckets = [count_metric(f"{phase}_latency_le_{edge}ms") for edge in latency_bucket_edges]
+        def phase_percentile(fraction):
+            if not sample_count: return None
+            target = max(1, int(sample_count * fraction + 0.999999))
+            cumulative = 0
+            for edge, amount in zip(latency_bucket_edges, buckets):
+                cumulative += amount
+                if cumulative >= target: return edge
+            return None
+        ai[f"{phase}_latency"] = {
+            "average_ms": round(count_metric(f"{phase}_latency_sum_ms") / sample_count, 1) if sample_count else None,
+            "median_bucket_upper_bound_ms": phase_percentile(0.5),
+            "p95_bucket_upper_bound_ms": phase_percentile(0.95),
+            "sample_count": sample_count,
+        }
     return {"accounts": {"total": profile_total, "firestore_profiles": profile_total,
                           "firebase_auth_accounts": None, "completed_profiles": completed,
                           "verified": verified, "unverified": max(completed - verified, 0),
@@ -140,7 +157,8 @@ def overview(request: Request, days: int = 30, identity: dict = Depends(admin_on
             "metric_completeness": {"recorded_days": len(rows),
                                     "schema_v2_days": sum(1 for row in rows.values() if row.get("metric_schema_version", 0) >= 2),
                                     "missing_days": days - len(rows), "reporting_timezone": "UTC",
-                                    "coverage": "schema_v2_atomic_events; exhausted write failures are process-local evidence"},
+                                    "coverage": "schema_v2_atomic_events; exhausted writes are queued locally and recovered on later usage writes",
+                                    "outbox": outbox_health()},
             "availability": {"firebase_auth_accounts": "unavailable_without_bounded_auth_aggregate",
                              "active_users": "server_throttled_last_activity_at_24h_7d_30d",
                              "daily_metric_completeness": "record_exists_does_not_prove_full_day_coverage"}}
@@ -231,6 +249,21 @@ def ai_analytics(request: Request, days: int = 30, source: str | None = None,
     negative = sum(row.get("verified_negative_feedback", 0) for row in rows.values())
     feedback_count = positive + negative
     latency_sum = sum(row.get("latency_sum_ms", 0) for row in rows.values())
+    phase_latency = {}
+    for phase in ("retrieval", "generation"):
+        count_phase = sum(row.get(f"{phase}_latency_count", 0) for row in rows.values())
+        buckets = [sum(row.get(f"{phase}_latency_le_{edge}ms", 0) for row in rows.values()) for edge in latency_edges]
+        def phase_percentile(fraction):
+            if not count_phase: return None
+            target = max(1, int(count_phase * fraction + 0.999999))
+            cumulative = 0
+            for edge, amount in zip(latency_edges, buckets):
+                cumulative += amount
+                if cumulative >= target: return edge
+            return None
+        phase_latency[phase] = {"average_ms": round(sum(row.get(f"{phase}_latency_sum_ms", 0) for row in rows.values()) / count_phase, 1) if count_phase else None,
+                                "median_bucket_upper_bound_ms": phase_percentile(0.5),
+                                "p95_bucket_upper_bound_ms": phase_percentile(0.95), "sample_count": count_phase}
     return {"window": {"start": dates[0], "end": dates[-1], "days": days, "timezone": "UTC"},
             "filter": {"source": source, "outcome": outcome}, "requests_by_day": series,
             "response_sources": source_counts, "outcomes": outcome_counts,
@@ -243,7 +276,11 @@ def ai_analytics(request: Request, days: int = 30, source: str | None = None,
                        "p95_latency_upper_bound_ms": latency_percentile(0.95),
                        "positive_feedback_rate": round(100 * positive / feedback_count, 1) if feedback_count else None,
                        "positive_feedback": positive, "negative_feedback": negative,
-                       "feedback_count": feedback_count},
+                       "feedback_count": feedback_count,
+                       "chat_service_end_to_end": {"average_ms": round(latency_sum / latency_count, 1) if latency_count else None,
+                           "median_bucket_upper_bound_ms": latency_percentile(0.5),
+                           "p95_bucket_upper_bound_ms": latency_percentile(0.95), "sample_count": latency_count},
+                       "retrieval": phase_latency["retrieval"], "generation": phase_latency["generation"]},
             "availability": {"metric_days_schema_v2": sum(1 for row in series if row["schema_v2"]),
                              "metric_days_missing": sum(1 for row in series if not row["available"]),
                              "note": "Only schema-version 2 days are complete for request events; historical counters may be partial."}}
@@ -422,12 +459,18 @@ def feedback_summary(request: Request, start_date: date, end_date: date,
     positive = sum(row.get("verified_positive_feedback", 0) for row in rows)
     negative = sum(row.get("verified_negative_feedback", 0) for row in rows)
     total = positive + negative
+    feedback_sources = {}
+    for source in ("rag", "general", "offline_cache", "fallback", "help", "scope", "other"):
+        feedback_sources[source] = {
+            "positive": sum(row.get(f"feedback_source_{source}_positive", 0) for row in rows),
+            "negative": sum(row.get(f"feedback_source_{source}_negative", 0) for row in rows),
+        }
     return {"start": days[0], "end": days[-1], "positive": positive, "negative": negative,
             "total_verified_ratings": total,
             "positive_rate": round(100 * positive / total, 1) if total else None,
-            "response_source_breakdown": None,
+            "response_source_breakdown": feedback_sources,
             "availability": {"recorded_days": len(rows), "missing_days": len(days) - len(rows),
-                             "source_breakdown": "unavailable_source_level_feedback_counters_not_recorded"}}
+                             "source_breakdown": "available_for_ratings_recorded_after_source_counter_deployment; legacy ratings are unclassified"}}
 
 
 @router.get("/admin/reports/{report_type}")
@@ -1013,6 +1056,26 @@ def system_health(request: Request, identity: dict = Depends(superadmin_only)):
 
     if request.headers.get("x-vercel-id"):
         services["vercel_api_proxy"] = state("operational", "Vercel request identifier observed on this request")
-    metrics_state = recorder_health()
+    metrics_state = {**recorder_health(), "outbox": outbox_health()}
+    if metrics_state["outbox"].get("pending_events", 0) or metrics_state["outbox"].get("status") == "unavailable":
+        metrics_state["status"] = "degraded"
+        metrics_state["source"] += "; outbox contains unreconciled events or is unavailable"
     services["metrics_recorder"] = {**metrics_state, "measured_at": measured_at}
     return {"services": services, "measured_at": measured_at}
+
+
+@router.get("/admin/knowledge-stats")
+def knowledge_stats(request: Request, identity: dict = Depends(admin_only)):
+    """Return measured active Chroma chunk count; document counts require indexed metadata."""
+    pointer = Path(CHROMA_DB_PATH) / "active_knowledge_collection"
+    collection_name = pointer.read_text(encoding="utf-8").strip() if pointer.exists() else COLLECTION_NAME
+    try:
+        collection = request.app.state.chat_service._chroma.get_collection(collection_name)
+        chunks = int(collection.count())
+        return {"active_collection": collection_name, "indexed_chunks": chunks,
+                "documents": None, "document_count_reason": "Document-level metadata is not maintained by the current ingestion pipeline.",
+                "availability": "available", "measured_at": datetime.now(timezone.utc).isoformat(),
+                "source": "active Chroma collection count"}
+    except Exception as exc:
+        logger.warning("knowledge_stats_failed error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Knowledge collection statistics are unavailable") from exc
