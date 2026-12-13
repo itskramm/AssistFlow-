@@ -15,11 +15,12 @@ from pathlib import Path
 import logging
 import os
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import OFFLINE_DB_PATH
 from app.api.auth import user_or_admin
+from app.services.activity import record_activity
 from app.services.usage_metrics import record_usage
 from app.services.feedback import issue_feedback_token, verify_feedback_token, record_feedback
 from app.services.rate_limits import enforce_limits
@@ -106,7 +107,7 @@ async def offline_status() -> dict:
 
 
 @router.post("/chat")
-async def chat(request: ChatRequest, req: Request, background_tasks: BackgroundTasks,
+async def chat(request: ChatRequest, req: Request,
                identity: dict = Depends(user_or_admin)) -> dict:
     """
     Accepts a natural-language query, runs the RAG pipeline, and returns a
@@ -114,21 +115,36 @@ async def chat(request: ChatRequest, req: Request, background_tasks: BackgroundT
     when internet is unavailable — no special handling needed by the client.
     """
     chat_service = req.app.state.chat_service
-    await enforce_limits(req.state.firestore, [
-        (f"chat-minute:{identity['uid']}", int(os.getenv("CHAT_PER_MINUTE_LIMIT", "20")), 60),
-        (f"chat-daily:{identity['uid']}", int(os.getenv("CHAT_DAILY_LIMIT", "200")), 86400),
-        ("chat-global-daily", int(os.getenv("CHAT_GLOBAL_DAILY_LIMIT", "20000")), 86400),
-    ])
+    try:
+        await enforce_limits(req.state.firestore, [
+            (f"chat-minute:{identity['uid']}", int(os.getenv("CHAT_PER_MINUTE_LIMIT", "20")), 60),
+            (f"chat-daily:{identity['uid']}", int(os.getenv("CHAT_DAILY_LIMIT", "200")), 86400),
+            ("chat-global-daily", int(os.getenv("CHAT_GLOBAL_DAILY_LIMIT", "20000")), 86400),
+        ])
+    except HTTPException as exc:
+        if exc.status_code == 429:
+            await run_in_threadpool(record_usage, req.state.firestore,
+                request_id=getattr(req.state, "request_id", None), outcome="rate_limited",
+                accepted=False)
+        raise
     semaphore = getattr(req.app.state, "ai_semaphore", None)
     if semaphore is not None:
         import asyncio
         try:
             await asyncio.wait_for(semaphore.acquire(), timeout=1.0)
         except TimeoutError as exc:
+            await run_in_threadpool(record_usage, req.state.firestore,
+                request_id=getattr(req.state, "request_id", None), outcome="capacity_rejected",
+                accepted=False)
             raise HTTPException(status_code=429, detail="AI capacity is temporarily full",
                                 headers={"Retry-After": "2"}) from exc
 
     try:
+        try:
+            await run_in_threadpool(record_activity, req.state.firestore, identity["uid"],
+                                    identity["profile"], chatbot=True)
+        except Exception as exc:
+            chat_logger.warning("chat_activity_record_failed error_type=%s", type(exc).__name__)
         result = await chat_service.process_message(
             request.message,
             page_context=request.page_context,
@@ -136,14 +152,22 @@ async def chat(request: ChatRequest, req: Request, background_tasks: BackgroundT
         )
     except Exception as exc:
         chat_logger.error("chat request failed: %s", type(exc).__name__)
-        await run_in_threadpool(record_usage, req.state.firestore, failed=True)
+        await run_in_threadpool(record_usage, req.state.firestore,
+            request_id=getattr(req.state, "request_id", None), failed=True,
+            outcome="internal_error")
         raise HTTPException(status_code=500, detail="Chat service is temporarily unavailable") from exc
     finally:
         if semaphore is not None:
             semaphore.release()
 
-    background_tasks.add_task(record_usage, req.state.firestore,
-                              source=result.get("source"), latency_ms=result.get("latency_ms"))
+    result_outcome = None if result.get("status") == "ok" else "internal_error"
+    # The idempotent Firestore event and aggregate are committed before the
+    # response is returned. A metrics outage is logged by the recorder but does
+    # not discard a safely generated chatbot response.
+    await run_in_threadpool(record_usage, req.state.firestore,
+        request_id=getattr(req.state, "request_id", None), source=result.get("source"),
+        latency_ms=result.get("latency_ms"), outcome=result_outcome,
+        failure_cause=result.get("fallback_reason"))
     token = (issue_feedback_token(identity["uid"], result["source"])
              if result.get("status") == "ok" and isinstance(result.get("source"), str) else None)
     if token:

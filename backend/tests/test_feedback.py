@@ -1,13 +1,14 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 import httpx
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import HTTPException
 from google.api_core.exceptions import AlreadyExists
 
 from app.api.routes.admin import list_feedback
+from app.api.routes.admin import export_feedback
 from app.api.routes.chat import ChatRequest, FeedbackRequest, chat, feedback
 from app.api.routes import chat as chat_module
 from app.api import auth as authz
@@ -76,14 +77,14 @@ def test_chat_preserves_reply_and_issues_feedback_token_when_configured(monkeypa
             return {"reply": "Follow the approved SOP.", "status": "ok", "source": "rag", "latency_ms": 12}
 
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chat_service=ChatService())),
-                              state=SimpleNamespace(firestore=DB()))
-    tasks = BackgroundTasks()
-    result = asyncio.run(chat(ChatRequest(message="How?"), request, tasks, {"uid": "user-1"}))
+                              state=SimpleNamespace(firestore=DB(), request_id="chat-request-1"))
+    result = asyncio.run(chat(ChatRequest(message="How?"), request, {"uid": "user-1"}))
     assert result["reply"] == "Follow the approved SOP."
     assert ratings.verify_feedback_token(result["feedback_token"], "user-1")["source"] == "rag"
-    assert len(tasks.tasks) == 1
+    assert ("usage_events", "chat-request-1") in request.state.firestore.records
     monkeypatch.delenv("FEEDBACK_HMAC_KEY")
-    unconfigured = asyncio.run(chat(ChatRequest(message="How?"), request, BackgroundTasks(), {"uid": "user-1"}))
+    request.state.request_id = "chat-request-2"
+    unconfigured = asyncio.run(chat(ChatRequest(message="How?"), request, {"uid": "user-1"}))
     assert unconfigured["reply"] == result["reply"]
     assert "feedback_token" not in unconfigured
     monkeypatch.setenv("FEEDBACK_HMAC_KEY", "f" * 40)
@@ -93,7 +94,8 @@ def test_chat_preserves_reply_and_issues_feedback_token_when_configured(monkeypa
             return {"reply": "Please provide a request.", "status": "error"}
 
     request.app.state.chat_service = ErrorService()
-    error_result = asyncio.run(chat(ChatRequest(message=" "), request, BackgroundTasks(), {"uid": "user-1"}))
+    request.state.request_id = "chat-request-3"
+    error_result = asyncio.run(chat(ChatRequest(message=" "), request, {"uid": "user-1"}))
     assert "feedback_token" not in error_result
 
 
@@ -131,6 +133,46 @@ def test_admin_feedback_list_exposes_no_conversation_text():
     result = list_feedback(SimpleNamespace(state=SimpleNamespace(firestore=db)), identity={"role": "admin"})
     assert result["items"][0]["rating"] == 1
     assert not {"prompt", "reply"} & result["items"][0].keys()
+
+
+def test_feedback_filters_are_bounded_and_database_applied():
+    applied = []
+    class Query:
+        def order_by(self, *args, **kwargs): return self
+        def where(self, *args): applied.append(args); return self
+        def limit(self, limit): return self
+        def stream(self): return []
+    db = SimpleNamespace(collection=lambda name: Query())
+    list_feedback(SimpleNamespace(state=SimpleNamespace(firestore=db)), start_date=date(2026, 1, 1),
+                  end_date=date(2026, 1, 7), rating=1, identity={"role": "admin"})
+    assert any(row[0] == "created_at" and row[1] == ">=" for row in applied)
+    assert any(row == ("rating", "==", 1) for row in applied)
+    with pytest.raises(HTTPException) as error:
+        list_feedback(SimpleNamespace(state=SimpleNamespace(firestore=db)), start_date=date(2026, 1, 1),
+                      end_date=date(2026, 4, 10), identity={"role": "admin"})
+    assert error.value.status_code == 422
+
+
+def test_feedback_export_is_bounded_and_excludes_private_text():
+    item = {"uid": "user-1", "rating": 1, "source": "rag", "created_at": datetime.now(timezone.utc),
+            "prompt": "private prompt", "reply": "private reply"}
+    class Query:
+        def order_by(self, *args, **kwargs): return self
+        def where(self, *args): return self
+        def limit(self, amount): assert amount == 5001; return self
+        def stream(self): return [SimpleNamespace(get=item.get)]
+    db = SimpleNamespace(collection=lambda _name: Query())
+    response = export_feedback(SimpleNamespace(state=SimpleNamespace(firestore=db)),
+        start_date=date(2026, 1, 1), end_date=date(2026, 1, 2), identity={"role": "admin"})
+    chunks = asyncio.run(_collect(response.body_iterator))
+    csv_data = "".join(chunk.decode() if isinstance(chunk, bytes) else chunk for chunk in chunks)
+    assert "user-1" in csv_data and "rag" in csv_data
+    assert "private prompt" not in csv_data and "private reply" not in csv_data
+    assert response.headers["x-export-truncated"] == "false"
+
+
+async def _collect(iterator):
+    return [chunk async for chunk in iterator]
 
 
 def test_regular_user_cannot_call_admin_feedback_api(monkeypatch):

@@ -160,7 +160,8 @@ async def start(body: Challenge, request: Request, authorization: str | None = H
             raise HTTPException(status_code=422, detail="Address is required")
         from firebase_admin import firestore
         profile_data = {
-            "email": email, "username": email, "full_name": body.full_name.strip(),
+            "email": email, "username": email, "email_search": email,
+            "full_name": body.full_name.strip(), "full_name_search": body.full_name.strip().casefold(),
             "phone_number": body.phone_number.strip(),
             "birthday": datetime.combine(body.birthday, datetime.min.time(), tzinfo=timezone.utc),
             "address": body.address.strip(), "access_type": "User", "role": "User",

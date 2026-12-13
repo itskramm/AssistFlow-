@@ -5,15 +5,32 @@ import './admin.css';
 
 const BACKEND = resolveApiBaseUrl(import.meta.env.DEV, import.meta.env.VITE_BACKEND_URL);
 const ADMIN_NAV = ['Overview', 'Users', 'Knowledge Base', 'AI Analytics', 'Feedback', 'Reports', 'Announcements', 'Settings'];
-const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Data Management', 'Maintenance', 'System Settings'];
+const SUPER_NAV = ['Overview', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Feedback', 'Announcements', 'AI Configuration', 'System Health', 'Usage and Quotas', 'Security Events', 'Audit Logs', 'Reports', 'Data Management', 'Maintenance', 'System Settings'];
 
 export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [section, setSection] = useState('Overview');
   const [overview, setOverview] = useState(null);
+  const [analytics, setAnalytics] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [overviewError, setOverviewError] = useState('');
+  const [healthError, setHealthError] = useState('');
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [overviewUpdatedAt, setOverviewUpdatedAt] = useState(null);
+  const [analyticsUpdatedAt, setAnalyticsUpdatedAt] = useState(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [online, setOnline] = useState(() => navigator.onLine);
   const [users, setUsers] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
   const [feedback, setFeedback] = useState([]);
   const [feedbackCursor, setFeedbackCursor] = useState(null);
+  const [feedbackSummary, setFeedbackSummary] = useState(null);
+  const [feedbackSummaryError, setFeedbackSummaryError] = useState('');
+  const [feedbackStartDate, setFeedbackStartDate] = useState(() => new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10));
+  const [feedbackEndDate, setFeedbackEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [feedbackRating, setFeedbackRating] = useState('');
+  const [feedbackSource, setFeedbackSource] = useState('');
+  const [feedbackUid, setFeedbackUid] = useState('');
+  const [appliedFeedbackUid, setAppliedFeedbackUid] = useState('');
   const [accessRequests, setAccessRequests] = useState([]);
   const [accessRequestCursor, setAccessRequestCursor] = useState(null);
   const [accessRequestStatus, setAccessRequestStatus] = useState('pending');
@@ -25,48 +42,106 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const [announcementBody, setAnnouncementBody] = useState('');
   const [cursor, setCursor] = useState(null);
   const [query, setQuery] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [days, setDays] = useState(30);
+  const [analyticsSource, setAnalyticsSource] = useState('');
+  const [analyticsOutcome, setAnalyticsOutcome] = useState('');
+  const [reportType, setReportType] = useState('ai_usage');
+  const [reportStartDate, setReportStartDate] = useState(() => new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10));
+  const [reportEndDate, setReportEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportLoading, setReportLoading] = useState(false);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [roleTarget, setRoleTarget] = useState(null);
   const [reauthPassword, setReauthPassword] = useState('');
   const [roleChanging, setRoleChanging] = useState(false);
   const roleDialogRef = useRef(null);
   const roleTriggerRef = useRef(null);
+  const overviewController = useRef(null);
+  const healthController = useRef(null);
+  const overviewVersion = useRef(0);
   const nav = superAdmin ? SUPER_NAV : ADMIN_NAV;
 
   const api = useCallback(async (path, options = {}) => {
-    const token = await getIdToken(session);
-    const response = await fetch(`${BACKEND}${path}`, {
-      ...options,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...options.headers },
-    });
+    const send = async forceRefresh => {
+      const token = await getIdToken(session, forceRefresh);
+      return fetch(`${BACKEND}${path}`, {
+        ...options,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...options.headers },
+      });
+    };
+    let response = await send(false);
+    if (response.status === 401) response = await send(true);
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.detail || `Request failed (${response.status})`);
+    if (!response.ok) {
+      const failure = new Error(body.detail || `Request failed (${response.status})`);
+      failure.status = response.status;
+      throw failure;
+    }
     return body;
   }, [session]);
 
   const loadOverview = useCallback(async () => {
-    setLoading(true); setError('');
-    try {
-      const usage = await api(`/api/admin/overview?days=${days}`);
-      const data = superAdmin ? { ...usage, ...(await api('/api/superadmin/health')) } : usage;
-      setOverview(data);
-    } catch (e) { setError(e.message); }
-    finally { setLoading(false); }
-  }, [api, superAdmin, days]);
+    overviewController.current?.abort();
+    healthController.current?.abort();
+    const overviewRequest = new AbortController();
+    const healthRequest = new AbortController();
+    overviewController.current = overviewRequest;
+    healthController.current = healthRequest;
+    const version = ++overviewVersion.current;
+    setOverviewLoading(true);
+    setOverviewError('');
+    if (superAdmin) { setHealthError(''); setHealthLoading(true); }
+    const overviewPath = section === 'AI Analytics'
+      ? `/api/admin/analytics?days=${days}${analyticsSource ? `&source=${encodeURIComponent(analyticsSource)}` : ''}${analyticsOutcome ? `&outcome=${encodeURIComponent(analyticsOutcome)}` : ''}`
+      : `/api/admin/overview?days=${days}`;
+    const overviewTask = (async () => {
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; overviewRequest.abort(new DOMException('Request timed out', 'TimeoutError')); }, 12000);
+      try {
+        const data = await api(overviewPath, { signal: overviewRequest.signal });
+        if (version !== overviewVersion.current) return;
+        if (section === 'AI Analytics') { setAnalytics(data); setAnalyticsUpdatedAt(new Date()); }
+        else { setOverview(data); setOverviewUpdatedAt(new Date()); }
+      } catch (e) {
+        if (version === overviewVersion.current) setOverviewError(timedOut ? 'Dashboard request timed out.' : e.message || 'Dashboard data unavailable.');
+      } finally {
+        clearTimeout(timer);
+        if (version === overviewVersion.current) setOverviewLoading(false);
+      }
+    })();
+    const healthTask = superAdmin ? (async () => {
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; healthRequest.abort(new DOMException('Health request timed out', 'TimeoutError')); }, 12000);
+      try {
+        const data = await api('/api/superadmin/health', { signal: healthRequest.signal });
+        if (version === overviewVersion.current) setHealth(data);
+      } catch (e) {
+        if (version === overviewVersion.current) setHealthError(timedOut ? 'Health request timed out.' : e.message || 'System health unavailable.');
+      } finally {
+        clearTimeout(timer);
+        if (version === overviewVersion.current) setHealthLoading(false);
+      }
+    })() : Promise.resolve();
+    await Promise.all([overviewTask, healthTask]);
+  }, [api, superAdmin, days, section, analyticsSource, analyticsOutcome]);
 
   const loadUsers = useCallback(async (page = null) => {
     setLoading(true); setError('');
     try {
       const params = new URLSearchParams({ limit: '25' });
       if (page) params.set('page_token', page);
-      if (query.trim()) params.set('q', query.trim());
+      if (appliedQuery) params.set('q', appliedQuery);
+      if (section === 'Administrators') params.set('role', 'admin');
+      else if (roleFilter) params.set('role', roleFilter);
+      if (statusFilter) params.set('status', statusFilter);
       const data = await api(`/api/admin/users?${params}`);
       setUsers(data.items); setCursor(data.next_page_token);
     } catch (e) { setError(e.message); }
     finally { setLoading(false); }
-  }, [api, query]);
+  }, [api, appliedQuery, section, roleFilter, statusFilter]);
 
   const loadAnnouncements = useCallback(async (page = null) => {
     setLoading(true); setError('');
@@ -81,12 +156,105 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
   const loadFeedback = useCallback(async (page = null) => {
     setLoading(true); setError('');
     try {
-      const params = page ? `?page_token=${encodeURIComponent(page)}` : '';
-      const data = await api(`/api/admin/feedback${params}`);
-      setFeedback(data.items); setFeedbackCursor(data.next_page_token);
+      const params = new URLSearchParams({ limit: '25' });
+      if (page) params.set('page_token', page);
+      if (feedbackStartDate) params.set('start_date', feedbackStartDate);
+      if (feedbackEndDate) params.set('end_date', feedbackEndDate);
+      if (feedbackRating) params.set('rating', feedbackRating);
+      if (feedbackSource) params.set('source', feedbackSource);
+      if (appliedFeedbackUid) params.set('uid', appliedFeedbackUid);
+      const summaryParams = new URLSearchParams({ start_date: feedbackStartDate, end_date: feedbackEndDate });
+      const results = await Promise.allSettled([
+        api(`/api/admin/feedback?${params}`),
+        api(`/api/admin/feedback/summary?${summaryParams}`),
+      ]);
+      if (results[0].status === 'rejected') throw results[0].reason;
+      setFeedback(results[0].value.items); setFeedbackCursor(results[0].value.next_page_token);
+      if (results[1].status === 'fulfilled') {
+        setFeedbackSummary(results[1].value);
+        setFeedbackSummaryError('');
+      } else {
+        setFeedbackSummaryError(results[1].reason?.message || 'Feedback summary unavailable.');
+      }
     } catch (e) { setError(e.message); }
     finally { setLoading(false); }
-  }, [api]);
+  }, [api, feedbackStartDate, feedbackEndDate, feedbackRating, feedbackSource, appliedFeedbackUid]);
+
+  const exportFeedback = async () => {
+    setError('');
+    try {
+      const params = new URLSearchParams({ start_date: feedbackStartDate, end_date: feedbackEndDate });
+      if (feedbackRating) params.set('rating', feedbackRating);
+      if (feedbackSource) params.set('source', feedbackSource);
+      if (appliedFeedbackUid) params.set('uid', appliedFeedbackUid);
+      const download = async forceRefresh => {
+        const token = await getIdToken(session, forceRefresh);
+        return fetch(`${BACKEND}/api/admin/feedback/export?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+      };
+      let response = await download(false);
+      if (response.status === 401) response = await download(true);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Export failed (${response.status})`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = 'assistflow-feedback.csv'; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (response.headers.get('X-Export-Truncated') === 'true') setError('Export is limited to the first 5,000 ratings. Narrow the date range to export the rest.');
+    } catch (e) { setError(e.message); }
+  };
+
+  const exportReport = async () => {
+    setReportLoading(true); setError('');
+    try {
+      const params = new URLSearchParams({ start_date: reportStartDate, end_date: reportEndDate });
+      const download = async forceRefresh => {
+        const token = await getIdToken(session, forceRefresh);
+        return fetch(`${BACKEND}/api/admin/reports/${encodeURIComponent(reportType)}?${params}`, {
+          headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000),
+        });
+      };
+      let response = await download(false);
+      if (response.status === 401) response = await download(true);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Report failed (${response.status})`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url; link.download = `assistflow-${reportType}-report.csv`; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { setError(e.message); }
+    finally { setReportLoading(false); }
+  };
+
+  const printReport = async () => {
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) { setError('Allow pop-ups to open the print-friendly report.'); return; }
+    setReportLoading(true); setError('');
+    try {
+      const params = new URLSearchParams({ start_date: reportStartDate, end_date: reportEndDate, format: 'html' });
+      const download = async forceRefresh => {
+        const token = await getIdToken(session, forceRefresh);
+        return fetch(`${BACKEND}/api/admin/reports/${encodeURIComponent(reportType)}?${params}`, {
+          headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000),
+        });
+      };
+      let response = await download(false);
+      if (response.status === 401) response = await download(true);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Report failed (${response.status})`);
+      }
+      printWindow.document.open();
+      printWindow.document.write(await response.text());
+      printWindow.document.close();
+    } catch (e) { printWindow.close(); setError(e.message); }
+    finally { setReportLoading(false); }
+  };
 
   const loadAccessRequests = useCallback(async (page = null) => {
     setLoading(true); setError('');
@@ -111,7 +279,42 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     finally { setLoading(false); }
   }, [api]);
 
-  useEffect(() => { if (section === 'Overview' || section === 'System Health') void loadOverview(); }, [section, loadOverview]);
+  useEffect(() => {
+    if (!['Overview', 'System Health', 'AI Analytics'].includes(section)) return undefined;
+    if (document.visibilityState === 'visible' && navigator.onLine) void loadOverview();
+    const refresh = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) void loadOverview();
+    };
+    const refreshInterval = Math.min(60000, Math.max(30000, Number(import.meta.env.VITE_ADMIN_REFRESH_MS) || 45000));
+    const interval = window.setInterval(refresh, refreshInterval);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+      overviewController.current?.abort();
+      healthController.current?.abort();
+      overviewVersion.current += 1;
+    };
+  }, [section, loadOverview]);
+
+  useEffect(() => () => {
+    overviewController.current?.abort();
+    healthController.current?.abort();
+  }, [session?.uid]);
+  useEffect(() => {
+    const onlineHandler = () => setOnline(true);
+    const offlineHandler = () => setOnline(false);
+    window.addEventListener('online', onlineHandler);
+    window.addEventListener('offline', offlineHandler);
+    return () => {
+      window.removeEventListener('online', onlineHandler);
+      window.removeEventListener('offline', offlineHandler);
+    };
+  }, []);
   useEffect(() => { if (['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section)) void loadUsers(); }, [section, loadUsers]);
   useEffect(() => { if (section === 'Announcements') void loadAnnouncements(); }, [section, loadAnnouncements]);
   useEffect(() => { if (section === 'Feedback') void loadFeedback(); }, [section, loadFeedback]);
@@ -163,7 +366,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     if (!window.confirm(`${status === 'suspended' ? 'Suspend' : 'Reactivate'} this account?`)) return;
     try {
       await api(`/api/admin/users/${encodeURIComponent(uid)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
-      await loadUsers();
+      await Promise.all([loadUsers(), loadOverview()]);
     } catch (e) { setError(e.message); }
   };
 
@@ -200,11 +403,14 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
       setRoleTarget(null); setReauthPassword('');
       if (roleTarget.action === 'access-request') await loadAccessRequests();
       else await loadUsers();
+      await loadOverview();
     } catch (e) { setError(e.code === 'auth/invalid-credential' ? 'Password was not accepted.' : e.message); }
     finally { setRoleChanging(false); }
   };
 
   const title = superAdmin ? 'Super Administrator' : 'Administrator';
+  const activeDashboardData = section === 'AI Analytics' ? analytics : overview;
+  const activeDashboardUpdatedAt = section === 'AI Analytics' ? analyticsUpdatedAt : overviewUpdatedAt;
   return <main className="admin-shell">
     <aside className="admin-sidebar">
       <a className="admin-brand" href="/chat"><img src="/bubble-logo.png" alt="" /> AssistFlow</a>
@@ -218,51 +424,143 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
     </aside>
     <section className="admin-content">
       <header className="admin-header"><div><p>AssistFlow management</p><h1>{section}</h1></div>
-        <span>{session.email}</span></header>
+        <div className="admin-header-actions"><span>{session.email}</span>
+          {['Overview', 'System Health', 'AI Analytics'].includes(section) && <button onClick={() => void loadOverview()} disabled={overviewLoading}>
+            {overviewLoading ? 'Refreshing…' : 'Refresh'}
+          </button>}</div></header>
       {error && <div className="admin-alert" role="alert">{error}</div>}
       {loading ? <div className="admin-state" role="status">Loading current data…</div> : null}
-      {!loading && (section === 'Overview' || section === 'System Health') && overview && (
-        superAdmin ? <div className="admin-grid">
-          <Metric label="Total accounts" value={overview.accounts?.total} />
-          <Metric label="Total AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
-          <Metric label="Failed chat requests" value={overview.ai?.failed ?? 'Unavailable'} />
-          <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
-          {Object.entries(overview.services || {}).map(([name, service]) => <article className="admin-card" key={name}>
+      {['Overview', 'System Health', 'AI Analytics'].includes(section) && <>
+        {overviewLoading && !activeDashboardData && <div className="admin-state" role="status">Loading current data…</div>}
+        {overviewError && <div className="admin-alert" role="alert">{activeDashboardData ? `Showing saved data. Refresh failed: ${overviewError}` : overviewError}</div>}
+        {activeDashboardUpdatedAt && <p className="admin-note">{!online ? 'Offline — showing last successful data' : overviewLoading ? 'Refreshing data…' : overviewError ? 'Showing stale data' : 'Last updated'}: {activeDashboardUpdatedAt.toLocaleString()}</p>}
+        {section === 'System Health' && superAdmin && <>
+          {healthError && <div className="admin-alert" role="alert">{health ? `Health data may be stale. Refresh failed: ${healthError}` : healthError}</div>}
+          {healthLoading && !health && !healthError && <div className="admin-state">Loading system health…</div>}
+          {health && <div className="admin-grid">{Object.entries(health.services || {}).map(([name, service]) => <article className="admin-card" key={name}>
             <span>{name.replaceAll('_', ' ')}</span><strong className="health-state">{service?.status || 'unverified'}</strong>
             <small>{service?.source || ''}</small>
-          </article>)}
-          <p className="admin-note">AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Only FastAPI and Firestore are measured by the health endpoint; other integrations are unverified.</p>
+          </article>)}</div>}
+        </>}
+        {analytics && section === 'AI Analytics' && !superAdmin && <section className="admin-analytics">
+          <div className="admin-analytics-filters">
+            <label className="admin-range">Period <select value={days} onChange={event => setDays(Number(event.target.value))}>
+              <option value={1}>Today</option><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option>
+            </select></label>
+            <label className="admin-range">Response source <select value={analyticsSource} onChange={event => { setAnalyticsSource(event.target.value); setAnalyticsOutcome(''); }}>
+              <option value="">All sources</option><option value="rag">SOP grounded AI</option><option value="general">General AI</option>
+              <option value="offline-cache">Backend offline cache</option><option value="fallback">Fallback</option>
+              <option value="help">Help response</option><option value="scope">Scope response</option><option value="other">Other</option>
+            </select></label>
+            <label className="admin-range">Request outcome <select value={analyticsOutcome} onChange={event => { setAnalyticsOutcome(event.target.value); setAnalyticsSource(''); }}>
+              <option value="">All outcomes</option><option value="success_rag">SOP grounded success</option>
+              <option value="success_general">General AI success</option><option value="offline_cache">Offline cache</option>
+              <option value="offline_fallback">Offline fallback</option><option value="internal_error">Internal error</option>
+              <option value="provider_error">Provider error (including fallback)</option><option value="retrieval_error">Retrieval error (including fallback)</option>
+              <option value="rate_limited">Rate limited</option><option value="capacity_rejected">Capacity rejected</option>
+              <option value="timeout">Timeout</option><option value="cancelled">Cancelled</option>
+            </select></label>
+          </div>
+          <div className="admin-grid">
+            <Metric label="Requests in filter" value={analytics.totals?.requests} />
+            <Metric label="Accepted requests" value={analytics.totals?.accepted} />
+            <Metric label="Successful AI responses" value={analytics.totals?.successful_ai} />
+            <Metric label="Failed requests" value={analytics.totals?.failed} />
+            <Metric label="AI success rate" value={analytics.totals?.ai_success_rate == null ? 'No accepted requests' : `${analytics.totals.ai_success_rate}%`} />
+            <Metric label="Offline fallback rate (period overall)" value={analytics.totals?.offline_fallback_rate == null ? 'No accepted requests' : `${analytics.totals.offline_fallback_rate}%`} />
+            <Metric label="Average backend processing latency (period overall)" value={analytics.totals?.average_latency_ms == null ? 'Unavailable' : `${analytics.totals.average_latency_ms} ms`} />
+            <Metric label="Median latency bucket upper bound (overall)" value={analytics.totals?.median_latency_upper_bound_ms == null ? 'Unavailable' : `${analytics.totals.median_latency_upper_bound_ms} ms`} />
+            <Metric label="p95 latency bucket upper bound (overall)" value={analytics.totals?.p95_latency_upper_bound_ms == null ? 'Unavailable' : `${analytics.totals.p95_latency_upper_bound_ms} ms`} />
+            <Metric label="Positive feedback rate (period overall)" value={analytics.totals?.positive_feedback_rate == null ? 'No verified feedback' : `${analytics.totals.positive_feedback_rate}%`} />
+          </div>
+          <div className="admin-analytics-columns">
+            <article className="admin-card"><h2>Requests by day (UTC)</h2><div className="admin-bars">
+              {(analytics.requests_by_day || []).map(row => <div key={row.date} title={row.available ? `${row.date}: ${row.requests} requests${row.schema_v2 ? ' (schema v2 events)' : ' (legacy/incomplete aggregate)'}` : `${row.date}: no metric record`}>
+                <span style={{ height: row.available && row.requests > 0 ? `${100 * row.requests / Math.max(1, ...analytics.requests_by_day.map(day => day.requests || 0))}%` : '0%' }} />
+              </div>)}
+            </div><p>{analytics.window?.start} – {analytics.window?.end}; missing and legacy-incomplete days are identified in tooltips.</p></article>
+            <article className="admin-card"><h2>Response sources</h2><AnalyticsBreakdown rows={analytics.response_sources} /></article>
+            <article className="admin-card"><h2>Request outcomes</h2><AnalyticsBreakdown rows={analytics.outcomes} /></article>
+            <article className="admin-card"><h2>Daily processing latency</h2><TrendBars rows={analytics.requests_by_day || []} field="average_latency_ms" suffix=" ms" /></article>
+            <article className="admin-card"><h2>Positive feedback trend</h2><TrendBars rows={analytics.requests_by_day || []} field="positive_feedback" suffix=" ratings" /></article>
+            <article className="admin-card"><h2>Negative feedback trend</h2><TrendBars rows={analytics.requests_by_day || []} field="negative_feedback" suffix=" ratings" /></article>
+          </div>
+          <p className="admin-note">Latency percentiles are histogram upper bounds. Latency and feedback trends are overall period metrics, even when a source/outcome filter is selected. Browser-local offline telemetry and common support categories are unavailable. Positive feedback measures satisfaction, not answer accuracy.</p>
+        </section>}
+        {overview && section === 'Overview' && (superAdmin ? <div className="admin-grid">
+          <Metric label="Firestore profiles" value={overview.accounts?.firestore_profiles} />
+          <Metric label="Firebase Auth accounts" value={overview.accounts?.firebase_auth_accounts ?? 'Unavailable — no bounded Auth aggregate'} />
+          <Metric label="Verified profiles" value={overview.accounts?.verified} />
+          <Metric label="Pending access requests" value={overview.accounts?.pending_access_requests} />
+          <Metric label="Daily active users (24h)" value={overview.accounts?.daily_active_users} />
+          <Metric label="Weekly active users (7d)" value={overview.accounts?.weekly_active_users} />
+          <Metric label="Monthly active users (30d)" value={overview.accounts?.monthly_active_users} />
+          <Metric label="Unique chatbot users (30d)" value={overview.accounts?.monthly_chatbot_users} />
+          <Metric label="AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
+          <Metric label="Failed chatbot requests" value={overview.ai?.failed ?? 'Unavailable'} />
+          <Metric label="Average recorded latency" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
+          <p className="admin-note">Account totals are Firestore profiles; active-user counts begin after activity tracking is deployed. AI counters use recorded UTC daily aggregates for {overview.window?.start} through {overview.window?.end}.</p>
         </div> : <div>
           <label className="admin-range">Reporting window <select value={days} onChange={e => setDays(Number(e.target.value))}>
             <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option>
           </select></label>
           <div className="admin-grid">
-          <Metric label="Total registered users" value={overview.accounts?.total} />
-          <Metric label="Verified users" value="Unavailable — verification is not reconciled" />
+          <Metric label="Firestore profiles" value={overview.accounts?.firestore_profiles} />
+          <Metric label="Completed registrations" value={overview.accounts?.completed_profiles} />
+          <Metric label="Verified users" value={overview.accounts?.verified} />
+          <Metric label="Unverified registrations" value={overview.accounts?.unverified} />
+          <Metric label="Active accounts" value={overview.accounts?.active} />
           <Metric label="Suspended users" value={overview.accounts?.suspended} />
-          <Metric label="AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
+          <Metric label="Regular users" value={overview.accounts?.regular} />
+          <Metric label="Administrators" value={overview.accounts?.administrators} />
+          <Metric label="Super Administrators" value={overview.accounts?.super_administrators} />
+          <Metric label="Pending access requests" value={overview.accounts?.pending_access_requests} />
+          <Metric label="New registrations in period" value={overview.accounts?.new_registrations} />
+          <Metric label="Daily active users (24h)" value={overview.accounts?.daily_active_users} />
+          <Metric label="Weekly active users (7d)" value={overview.accounts?.weekly_active_users} />
+          <Metric label="Monthly active users (30d)" value={overview.accounts?.monthly_active_users} />
+          <Metric label="Unique chatbot users (30d)" value={overview.accounts?.monthly_chatbot_users} />
+          <Metric label="Accepted chatbot requests" value={overview.ai?.accepted_requests ?? 'Unavailable'} />
           <Metric label="Successful AI responses" value={overview.ai?.successful ?? 'Unavailable'} />
           <Metric label="Failed chat requests" value={overview.ai?.failed ?? 'Unavailable'} />
+          <Metric label="Backend offline-cache responses" value={overview.ai?.offline_cache ?? 'Unavailable'} />
+          <Metric label="Backend offline fallbacks" value={overview.ai?.offline_fallback ?? 'Unavailable'} />
           <Metric label="Verified positive feedback rate" value={overview.ai?.positive_feedback_rate == null ? 'Unavailable' : `${overview.ai.positive_feedback_rate}%`} />
           <Metric label="Average response time" value={overview.ai?.average_latency_ms == null ? 'Unavailable' : `${overview.ai.average_latency_ms} ms`} />
-          <p className="admin-note">Account counts are current Firestore totals. AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Verified positive feedback rate is positive ratings divided by response-bound ratings in that period; it is not AI accuracy.</p>
+          <Metric label="Median latency bucket upper bound" value={overview.ai?.median_latency_upper_bound_ms == null ? 'Unavailable' : `${overview.ai.median_latency_upper_bound_ms} ms`} />
+          <Metric label="p95 latency bucket upper bound" value={overview.ai?.p95_latency_upper_bound_ms == null ? 'Unavailable' : `${overview.ai.p95_latency_upper_bound_ms} ms`} />
+          <p className="admin-note">Account figures count Firestore profiles, not Firebase Auth accounts. Verified means server-recorded Firebase email verification and completed OTP. Activity tracking starts when this version is deployed and users return; it has no historical coverage. AI counts cover {overview.window?.start} through {overview.window?.end} UTC; {overview.metric_completeness?.schema_v2_days || 0} of {overview.window?.days} days use schema v2 atomic request events. Exhausted write failures are visible only in the running process health evidence. Positive feedback is satisfaction, not AI accuracy.</p>
           </div>
-          {overview.ai?.requests != null && <section className="admin-chart" aria-label="AI requests by day"><h2>AI requests by day</h2><div className="admin-bars">
+          {overview.ai?.requests != null && <section className="admin-chart" aria-label="Accepted chatbot requests by day"><h2>Accepted chatbot requests by day</h2><div className="admin-bars">
             {overview.requests_by_day.map(row => <div key={row.date}
-              title={row.available ? `${row.date}: ${row.requests} requests` : `${row.date}: no metric record`}>
+              title={row.available ? `${row.date}: ${row.requests} accepted requests${row.schema_v2 ? ' (schema v2 events)' : ' (legacy/incomplete aggregate)'}` : `${row.date}: no metric record`}>
               <span style={{ height: row.available && row.requests > 0
                 ? `${100 * row.requests / Math.max(1, ...overview.requests_by_day.map(day => day.requests || 0))}%` : '0%' }} />
             </div>)}
           </div><p>{overview.window?.start} – {overview.window?.end} UTC</p></section>}
-        </div>
-      )}
+        </div>)}
+      </>}
       {!loading && ['Users', 'Account Management', 'Administrators', 'Roles and Permissions'].includes(section) && <section className="admin-users">
-        <form className="admin-search" onSubmit={e => { e.preventDefault(); void loadUsers(); }}>
-          <label htmlFor="user-search">Search names or email prefixes across accounts</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
+        <form className="admin-search" onSubmit={e => { e.preventDefault(); const next = query.trim(); if (next === appliedQuery) void loadUsers(); else setAppliedQuery(next); }}>
+          <label htmlFor="user-search">{section === 'Administrators' ? 'Search administrator names or email prefixes' : 'Search names or email prefixes across accounts'}</label><input id="user-search" value={query} onChange={e => setQuery(e.target.value)} />
+          {superAdmin && section !== 'Administrators' && <label htmlFor="user-role-filter">Role
+            <select id="user-role-filter" value={roleFilter} onChange={event => setRoleFilter(event.target.value)}>
+              <option value="">All roles</option><option value="user">User</option><option value="admin">Administrator</option><option value="superadmin">Super Administrator</option>
+            </select>
+          </label>}
+          <label htmlFor="user-status-filter">Status
+            <select id="user-status-filter" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+              <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option>
+            </select>
+          </label>
           <button type="submit">Search</button>
         </form>
-        {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Action</th></tr></thead><tbody>
+        {users.length ? <div className="admin-table-wrap"><table><thead><tr><th>Account</th><th>Role</th><th>Status</th>{section === 'Administrators' && <><th>Verification</th><th>Appointed</th><th>Last successful login</th><th>Last activity</th></>}<th>Action</th></tr></thead><tbody>
           {users.map(user => <tr key={user.uid}><td>{user.full_name || user.email}<small>{user.email}</small></td><td>{user.role}</td><td>{user.status}</td>
+            {section === 'Administrators' && <><td>{user.email_verified && user.otp_verified ? 'Verified' : 'Unverified'}</td>
+              <td>{user.admin_appointed_at ? new Date(user.admin_appointed_at).toLocaleDateString() : 'Unavailable'}</td>
+              <td>{user.last_login_at ? new Date(user.last_login_at).toLocaleString() : 'Unavailable'}</td>
+              <td>{user.last_activity_at ? new Date(user.last_activity_at).toLocaleString() : 'Unavailable'}</td></>}
             <td>{user.role.toLowerCase().replaceAll(' ', '') === 'user' && <button onClick={() => changeStatus(user.uid, user.status === 'suspended' ? 'active' : 'suspended')}>{user.status === 'suspended' ? 'Reactivate' : 'Suspend'}</button>}{' '}
               {superAdmin && ['user', 'admin'].includes(user.role.toLowerCase().replaceAll(' ', '')) && user.status === 'active' &&
                 <button onClick={() => changeRole(user.uid, user.role.toLowerCase() === 'admin' ? 'user' : 'admin')}>
@@ -313,8 +611,51 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
         </div> : <div className="admin-state">No announcements yet.</div>}
         {announcementCursor && <button className="admin-next" onClick={() => loadAnnouncements(announcementCursor)}>Next page</button>}
       </section>}
+      {!loading && section === 'Reports' && <section className="admin-users">
+        <p className="admin-note">Reports use UTC date boundaries and bounded 90-day queries. User reports are aggregate only. Feedback exports omit prompts and replies; Administrative Activity is Super Admin restricted.</p>
+        <form className="admin-search admin-feedback-filters" onSubmit={event => { event.preventDefault(); void exportReport(); }}>
+          <label>Report<select value={reportType} onChange={event => setReportType(event.target.value)}>
+            <option value="users">User statistics</option><option value="ai_usage">AI usage</option>
+            <option value="latency">Response latency</option><option value="feedback">Feedback</option>
+            <option value="offline_usage">Offline usage</option><option value="knowledge">Knowledge base</option>
+            {superAdmin && <option value="admin_activity">Administrative activity</option>}
+          </select></label>
+          <label>From (UTC)<input type="date" required value={reportStartDate} onChange={event => setReportStartDate(event.target.value)} /></label>
+          <label>Through (UTC)<input type="date" required value={reportEndDate} onChange={event => setReportEndDate(event.target.value)} /></label>
+          <button type="submit" disabled={reportLoading}>{reportLoading ? 'Generating…' : 'Download CSV'}</button>
+          <button type="button" onClick={() => void printReport()} disabled={reportLoading}>Print-friendly view</button>
+        </form>
+        <p className="admin-note">The Knowledge Base report will identify document-level metrics as unavailable until trusted document metadata is configured.</p>
+      </section>}
       {!loading && section === 'Feedback' && <section className="admin-users">
         <p className="admin-note">One recorded rating per signed chat response. Prompt and reply text are excluded.</p>
+        {feedbackSummaryError && <div className="admin-alert" role="alert">{feedbackSummary ? `Showing saved summary. Refresh failed: ${feedbackSummaryError}` : feedbackSummaryError}</div>}
+        {feedbackSummary && <div className="admin-grid">
+          <Metric label="Positive verified ratings (period)" value={feedbackSummary.positive} />
+          <Metric label="Negative verified ratings (period)" value={feedbackSummary.negative} />
+          <Metric label="Total verified ratings (period)" value={feedbackSummary.total_verified_ratings} />
+          <Metric label="Positive feedback rate (period)" value={feedbackSummary.positive_rate == null ? 'No verified feedback' : `${feedbackSummary.positive_rate}%`} />
+          <p className="admin-note">Summary covers the whole selected UTC date range, independent of table filters. Response-source feedback breakdown is unavailable because source-specific rating counters are not recorded.</p>
+        </div>}
+        <form className="admin-search admin-feedback-filters" onSubmit={event => {
+          event.preventDefault();
+          const next = feedbackUid.trim();
+          if (next) { setFeedbackRating(''); setFeedbackSource(''); }
+          if (next === appliedFeedbackUid) void loadFeedback(); else setAppliedFeedbackUid(next);
+        }}>
+          <label>From (UTC)<input type="date" value={feedbackStartDate} onChange={event => setFeedbackStartDate(event.target.value)} /></label>
+          <label>Through (UTC)<input type="date" value={feedbackEndDate} onChange={event => setFeedbackEndDate(event.target.value)} /></label>
+          <label>Rating<select value={feedbackRating} onChange={event => { setFeedbackRating(event.target.value); if (event.target.value) { setFeedbackSource(''); setFeedbackUid(''); setAppliedFeedbackUid(''); } }}>
+            <option value="">All ratings</option><option value="1">Positive</option><option value="2">Negative</option>
+          </select></label>
+          <label>Source<select value={feedbackSource} onChange={event => { setFeedbackSource(event.target.value); if (event.target.value) { setFeedbackRating(''); setFeedbackUid(''); setAppliedFeedbackUid(''); } }}>
+            <option value="">All sources</option><option value="rag">SOP grounded AI</option><option value="general">General AI</option>
+            <option value="offline-cache">Offline cache</option><option value="fallback">Fallback</option><option value="help">Help</option><option value="scope">Scope</option>
+          </select></label>
+          <label>Exact account UID<input value={feedbackUid} onChange={event => setFeedbackUid(event.target.value)} /></label>
+          <button type="submit">Apply filters</button>
+          <button type="button" onClick={() => void exportFeedback()} disabled={!feedbackStartDate || !feedbackEndDate}>Export CSV</button>
+        </form>
         {feedback.length ? <div className="admin-table-wrap"><table><thead><tr><th>Date (UTC)</th><th>Rating</th><th>Source</th><th>Account UID</th></tr></thead><tbody>
           {feedback.map(item => <tr key={item.id}><td>{item.created_at ? new Date(item.created_at).toLocaleString(undefined, { timeZone: 'UTC' }) : 'Unavailable'}</td>
             <td>{item.rating === 1 ? 'Positive' : 'Negative'}</td><td>{item.source}</td><td>{item.uid}</td></tr>)}
@@ -333,7 +674,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
         </tr>)}</tbody></table></div> : <div className="admin-state">No {section.toLowerCase()} recorded.</div>}
         {governanceCursor && <button className="admin-next" onClick={() => loadGovernanceRows(section, governanceCursor)}>Next page</button>}
       </section>}
-      {!loading && !['Overview', 'System Health', 'Users', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Announcements', 'Feedback', 'Audit Logs', 'Security Events'].includes(section) &&
+      {!loading && !['Overview', 'System Health', 'AI Analytics', 'Users', 'Account Management', 'Administrators', 'Access Requests', 'Roles and Permissions', 'Announcements', 'Reports', 'Feedback', 'Audit Logs', 'Security Events'].includes(section) &&
         <div className="admin-state">This module is not connected to a backend data source yet.</div>}
     </section>
     {roleTarget && <div className="admin-modal-backdrop">
@@ -363,4 +704,26 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
 
 function Metric({ label, value }) {
   return <article className="admin-card"><span>{label}</span><strong>{value ?? 'Unavailable'}</strong></article>;
+}
+
+function AnalyticsBreakdown({ rows = {} }) {
+  const entries = Object.entries(rows).filter(([, value]) => Number(value) > 0);
+  if (!entries.length) return <p className="admin-state">No recorded activity.</p>;
+  const maximum = Math.max(...entries.map(([, value]) => Number(value)));
+  return <ul className="admin-analytics-breakdown">{entries.map(([name, value]) => <li key={name}>
+    <span>{name.replaceAll('_', ' ')}</span><strong>{value}</strong>
+    <meter min="0" max={maximum} value={Number(value)} aria-label={`${name.replaceAll('_', ' ')}: ${value}`} />
+  </li>)}</ul>;
+}
+
+function TrendBars({ rows, field, suffix }) {
+  const values = rows.map(row => row[field] == null ? null : Number(row[field])).filter(Number.isFinite);
+  const maximum = Math.max(0, ...values);
+  return <div className="admin-trend-bars">{rows.map(row => {
+    const value = row[field] == null ? null : Number(row[field]);
+    const available = row.available && Number.isFinite(value);
+    return <div key={row.date} title={available ? `${row.date}: ${value}${suffix}${row.schema_v2 ? '' : ' (legacy/incomplete)'}` : `${row.date}: unavailable`}>
+      <span style={{ height: available && value > 0 ? `${100 * value / Math.max(1, maximum)}%` : '0%' }} />
+    </div>;
+  })}</div>;
 }

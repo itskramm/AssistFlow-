@@ -1317,6 +1317,41 @@ export default function App() {
   }, [session]);
 
   useEffect(() => {
+    if (!session?.uid) return undefined;
+    let active = true;
+    let lastSignal = 0;
+    const sendActivity = async sessionStart => {
+      if (!active || auth.currentUser?.uid !== session.uid || !navigator.onLine || document.visibilityState !== 'visible') return;
+      if (!sessionStart && Date.now() - lastSignal < 5 * 60 * 1000) return;
+      lastSignal = Date.now();
+      try {
+        const token = await getIdToken(session);
+        await fetch(`${BACKEND_URL}/api/activity`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_start: sessionStart }),
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        // Activity telemetry is best-effort and never blocks chat or sign-in.
+      }
+    };
+    void sendActivity(true);
+    const interval = window.setInterval(() => void sendActivity(false), 5 * 60 * 1000);
+    const onFocus = () => void sendActivity(false);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [session?.uid]);
+
+  useEffect(() => {
     if (!session) return undefined;
 
     let timeoutId;

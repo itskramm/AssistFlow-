@@ -399,6 +399,7 @@ class ChatService:
 
         if is_online:
             # ── Step 2: full RAG pipeline ───────────────────────────────────
+            failure_stage = "retrieval"
             try:
                 retrieval_query = self._build_retrieval_query(
                     text,
@@ -410,6 +411,7 @@ class ChatService:
                 generation_context = context_chunks if response_mode == "grounded" else []
                 generation_page_context = page_context if response_mode == "grounded" else None
                 generation_conversation = conversation if response_mode == "grounded" else []
+                failure_stage = "provider"
                 reply = await self._generate_with_retry(
                     text,
                     generation_context,
@@ -430,6 +432,7 @@ class ChatService:
                     "retrieved_sources": sources,
                 }
             except Exception as exc:
+                fallback_reason = f"{failure_stage}_error"
                 with _provider_health_lock:
                     _provider_health.update(checked_at=time.monotonic(), reachable=False)
                 logger.warning(
@@ -439,6 +442,7 @@ class ChatService:
                 # Fall through to offline cache below
 
         else:
+            fallback_reason = None
             logger.info("No internet detected — skipping RAG, querying offline cache directly.")
 
         # ── Step 3: offline cache ───────────────────────────────────────────
@@ -460,6 +464,7 @@ class ChatService:
             "status": "ok",
             "source": source,
             "latency_ms": latency_ms,
+            "fallback_reason": fallback_reason,
             "retrieved_sources": sources,
         }
 

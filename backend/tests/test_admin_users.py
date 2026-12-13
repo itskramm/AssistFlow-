@@ -20,6 +20,9 @@ class Query:
         self.field, self.prefix, self.cursor, self.page_size = field, prefix, cursor, limit
 
     def where(self, field, op, value):
+        if op == "==":
+            rows = [row for row in self.rows if row.get(field) == value]
+            return Query(self.db, rows, self.field, self.prefix, self.cursor, self.page_size)
         if op == ">=":
             return Query(self.db, self.rows, field, value, self.cursor, self.page_size)
         if op == "<=":
@@ -75,13 +78,14 @@ class DB:
         return Collection(self)
 
 
-def call(db, limit=2, page_token=None, q=None):
+def call(db, limit=2, page_token=None, q=None, role=None, status=None):
     request = SimpleNamespace(state=SimpleNamespace(firestore=db))
-    return list_users(request, limit=limit, page_token=page_token, q=q, identity={})
+    return list_users(request, limit=limit, page_token=page_token, q=q, role=role, status=status, identity={})
 
 
 def rows(count):
-    return [(f"u{i}", {"email": f"u{i}@example.com", "full_name": f"User {i}", "created_at": i})
+    return [(f"u{i}", {"email": f"u{i}@example.com", "email_search": f"u{i}@example.com",
+                      "full_name": f"User {i}", "full_name_search": f"user {i}", "created_at": i})
             for i in range(count)]
 
 
@@ -122,6 +126,33 @@ def test_users_invalid_cursor_is_rejected():
 def test_users_email_prefix_search():
     result = call(DB(rows(4)), q="U2@EXAMPLE.COM")
     assert [row["uid"] for row in result["items"]] == ["u2"]
+
+
+def test_users_full_name_prefix_search():
+    result = call(DB(rows(4)), q="USER 3")
+    assert [row["uid"] for row in result["items"]] == ["u3"]
+
+
+def test_users_role_and_status_filters():
+    data = rows(3)
+    data[0][1].update(role="User", status="active")
+    data[1][1].update(role="Admin", status="active")
+    data[2][1].update(role="Admin", status="suspended")
+    result = call(DB(data), role="admin", status="active")
+    assert [row["uid"] for row in result["items"]] == ["u1"]
+
+
+def test_users_invalid_filter_is_rejected():
+    with pytest.raises(HTTPException) as error:
+        call(DB(rows(1)), role="owner")
+    assert error.value.status_code == 422
+
+
+def test_regular_administrator_cannot_query_privileged_roles():
+    with pytest.raises(HTTPException) as error:
+        list_users(SimpleNamespace(state=SimpleNamespace(firestore=DB(rows(1)))),
+                   role="admin", identity={"role": "admin"})
+    assert error.value.status_code == 403
 
 
 def test_users_query_failure_is_reported_as_service_unavailable():
