@@ -238,7 +238,7 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           </select></label>
           <div className="admin-grid">
           <Metric label="Total registered users" value={overview.accounts?.total} />
-          <Metric label="Verified users" value="Unavailable" />
+          <Metric label="Verified users" value="Unavailable — verification is not reconciled" />
           <Metric label="Suspended users" value={overview.accounts?.suspended} />
           <Metric label="AI requests" value={overview.ai?.requests ?? 'Unavailable'} />
           <Metric label="Successful AI responses" value={overview.ai?.successful ?? 'Unavailable'} />
@@ -248,8 +248,10 @@ export default function AdminDashboard({ superAdmin, session, onLogout }) {
           <p className="admin-note">Account counts are current Firestore totals. AI counts cover {overview.window?.start} through {overview.window?.end} UTC. Verified positive feedback rate is positive ratings divided by response-bound ratings in that period; it is not AI accuracy.</p>
           </div>
           {overview.ai?.requests != null && <section className="admin-chart" aria-label="AI requests by day"><h2>AI requests by day</h2><div className="admin-bars">
-            {overview.requests_by_day.map(row => <div key={row.date} title={`${row.date}: ${row.requests} requests`}>
-              <span style={{ height: `${Math.max(2, 100 * row.requests / Math.max(1, ...overview.requests_by_day.map(day => day.requests)))}%` }} />
+            {overview.requests_by_day.map(row => <div key={row.date}
+              title={row.available ? `${row.date}: ${row.requests} requests` : `${row.date}: no metric record`}>
+              <span style={{ height: row.available && row.requests > 0
+                ? `${100 * row.requests / Math.max(1, ...overview.requests_by_day.map(day => day.requests || 0))}%` : '0%' }} />
             </div>)}
           </div><p>{overview.window?.start} – {overview.window?.end} UTC</p></section>}
         </div>

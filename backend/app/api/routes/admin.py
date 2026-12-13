@@ -46,7 +46,9 @@ def overview(request: Request, days: int = 30, identity: dict = Depends(admin_on
           if rows else {})
     return {"accounts": {"total": account_total, "suspended": suspended},
             "ai": ai, "window": {"start": dates[0], "end": dates[-1], "days": days},
-            "requests_by_day": [{"date": day, "requests": (rows.get(day) or {}).get("requests", 0)} for day in dates],
+            "requests_by_day": [{"date": day,
+                                 "requests": (rows[day].get("requests", 0) if day in rows else None),
+                                 "available": day in rows} for day in dates],
             "unavailable": ["verified_users", "active_users"]}
 
 
@@ -58,23 +60,38 @@ def list_users(request: Request, limit: int = 25, page_token: str | None = None,
     db = request.state.firestore
     collection = db.collection("users")
     needle = (q or "").strip()
+    field = None
     if needle:
+        # Email is normalized by registration. Name prefixes preserve stored
+        # casing until normalized search fields have been backfilled.
         field = "email" if "@" in needle else "full_name"
         prefix = needle.lower() if field == "email" else needle
         query = (collection.where(field, ">=", prefix).where(field, "<=", prefix + "\uf8ff")
-                 .order_by(field).limit(limit))
+                 .order_by(field))
     else:
-        query = collection.order_by("created_at").limit(limit)
+        query = collection.order_by("created_at")
     if page_token:
-        cursor = collection.document(page_token).get()
+        try:
+            cursor = collection.document(page_token).get()
+        except Exception as exc:
+            logger.warning("Admin user cursor lookup failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="User list is temporarily unavailable") from exc
         if not cursor.exists:
             raise HTTPException(status_code=422, detail="Invalid page token")
         query = query.start_after(cursor)
-    docs = list(query.stream())
+    try:
+        # Fetch one extra result so a full final page does not advertise a
+        # nonexistent next page. The token points to the last returned record.
+        fetched = list(query.limit(limit + 1).stream())
+    except Exception as exc:
+        logger.warning("Admin user query failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="User list is temporarily unavailable") from exc
+    has_more = len(fetched) > limit
+    docs = fetched[:limit]
     return {"items": [{"uid": d.id, "email": d.get("email"), "full_name": d.get("full_name"),
                        "role": d.get("role", "User"), "status": d.get("status", "active"),
                        "created_at": str(d.get("created_at", ""))} for d in docs],
-            "next_page_token": page[-1].id if len(page) == limit else None}
+            "next_page_token": docs[-1].id if has_more and docs else None}
 
 
 @router.get("/admin/feedback")
